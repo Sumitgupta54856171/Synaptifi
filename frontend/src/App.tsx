@@ -1,141 +1,189 @@
-import { useEffect } from 'react'
+import { useState } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
-import { SignedIn, SignedOut, SignInButton, useAuth } from '@clerk/clerk-react'
-import { Navbar } from './components/Navbar'
+import { AuthProvider, useAuth } from './context/AuthContext'
+import { AuthPage } from './pages/AuthPage'
+import { SidebarNav } from './components/SidebarNav'
 import { DashboardPage } from './pages/DashboardPage'
+import { ReconciliationPage } from './pages/ReconciliationPage'
 import { InvoicesPage } from './pages/InvoicesPage'
 import { LedgerPage } from './pages/LedgerPage'
 import { HistoryPage } from './pages/HistoryPage'
-import { Button } from './components/ui/button'
-import { Badge } from './components/ui/badge'
-import { FileSpreadsheet, Lock, ShieldCheck, ArrowRight, Sparkles } from 'lucide-react'
-import { setAuthTokenGetter } from './services/api'
+import { SplitReconciliationPage } from './pages/SplitReconciliationPage'
+import { DuplicateReviewDashboard } from './components/DuplicateReviewDashboard'
+import { FileMergePage } from './pages/FileMergePage'
+import { FindInvoicePage } from './pages/FindInvoicePage'
+import { AlertsPage } from './pages/AlertsPage'
+import { RemindersPage } from './pages/RemindersPage'
+import { BillingPage } from './pages/BillingPage'
+import { CashFlowPage } from './pages/CashFlowPage'
+import DocsPage from './pages/DocsPage'
+import SupportPage from './pages/SupportPage'
+import { CompaniesPage } from './pages/CompaniesPage'
+import { TeamPage } from './pages/TeamPage'
+import { RolesPage } from './pages/RolesPage'
+import { AuditLogPage } from './pages/AuditLogPage'
+import { ApiKeysPage } from './pages/ApiKeysPage'
+import { Toaster } from './components/ui/sonner'
+import { TooltipProvider } from './components/ui/tooltip'
+import { ErrorBoundary } from './components/ErrorBoundary'
+import { Loader2 } from 'lucide-react'
+import { cn } from './lib/utils'
 
-interface AppProps {
-  isClerkConfigured?: boolean
+function OrgAdminRoute({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth()
+  const userRole = (user?.role || '').toLowerCase()
+  const userPlan = (user?.current_plan_id || '').toLowerCase()
+  const isEligibleOrgPlan =
+    userPlan === 'enterprise' || userPlan === 'business' || userPlan === '199' || userPlan === '300'
+  const isOrgAdminOrOwner = userRole === 'admin' || userRole === 'owner' || userRole === 'cfo_admin'
+  const isNonOrgRole = userRole === 'member' || userRole === 'individual'
+  const allowed = isEligibleOrgPlan && isOrgAdminOrOwner && !isNonOrgRole
+
+  if (!allowed) {
+    return <Navigate to="/" replace />
+  }
+  return <>{children}</>
 }
 
-// Authenticated layout shared by SignedIn or Standalone mode
-function AuthenticatedLayout({ showUserButton }: { showUserButton: boolean }) {
+// Authenticated layout with collapsible sidebar and floating mobile navigation
+function AuthenticatedLayout() {
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    try {
+      const stored = localStorage.getItem('synaptifi_sidebar_collapsed') ?? localStorage.getItem('autocfo_sidebar_collapsed')
+      return stored === 'true'
+    } catch {
+      return false
+    }
+  })
+
+  const toggleCollapse = () => {
+    setCollapsed((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem('synaptifi_sidebar_collapsed', String(next))
+      } catch {}
+      return next
+    })
+  }
+
   return (
-    <div className="min-h-screen bg-slate-50/70 dark:bg-zinc-950 font-sans antialiased text-foreground flex flex-col selection:bg-indigo-500 selection:text-white">
-      {/* Modern Navigation Bar */}
-      <Navbar showUserButton={showUserButton} />
+    <div className="min-h-screen bg-slate-50/70 dark:bg-zinc-950 font-sans antialiased text-foreground flex selection:bg-indigo-500 selection:text-white">
+      {/* Modern Collapsible Sidebar + Floating Mobile Dock */}
+      <SidebarNav
+        collapsed={collapsed}
+        onToggleCollapse={toggleCollapse}
+      />
 
-      {/* Main Content Area */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <Routes>
-          <Route path="/" element={<DashboardPage />} />
-          <Route path="/invoices" element={<InvoicesPage />} />
-          <Route path="/ledger" element={<LedgerPage />} />
-          <Route path="/history" element={<HistoryPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </main>
-
-      {/* CFO Footer */}
-      <footer className="border-t border-border/60 bg-background/50 py-6">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-muted-foreground">
-          <div className="flex items-center gap-2">
-            <span className="font-semibold text-foreground">AutoCFO</span>
-            <span>•</span>
-            <span>Autonomous Office of the CFO</span>
-            <span>•</span>
-            <span className="text-primary font-medium">Syndicate Hackathon Track 2</span>
-          </div>
-          <div>
-            <span>Backend API: </span>
-            <code className="bg-muted px-1.5 py-0.5 rounded font-mono text-[11px] text-foreground">
-              http://localhost:8000
-            </code>
-          </div>
-        </div>
-      </footer>
-    </div>
-  )
-}
-
-// Unauthenticated landing page with Clerk Sign In Trigger
-function UnauthenticatedView() {
-  return (
-    <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6 relative overflow-hidden">
-      {/* Subtle background glow */}
-      <div className="absolute -top-40 -left-40 w-96 h-96 bg-indigo-500/20 rounded-full blur-3xl pointer-events-none" />
-      <div className="absolute -bottom-40 -right-40 w-96 h-96 bg-purple-500/20 rounded-full blur-3xl pointer-events-none" />
-
-      <div className="max-w-md w-full text-center space-y-6 relative z-10">
-        <div className="inline-flex items-center justify-center h-16 w-16 rounded-2xl bg-indigo-600 text-white shadow-xl shadow-indigo-500/30">
-          <FileSpreadsheet className="h-8 w-8" />
-        </div>
-
-        <div className="space-y-2">
-          <div className="flex items-center justify-center gap-2">
-            <Badge variant="outline" className="border-indigo-400/40 text-indigo-300 text-xs py-0.5 px-2">
-              Track 2: Autonomous Office of the CFO
-            </Badge>
-          </div>
-          <h1 className="text-3xl font-extrabold tracking-tight">AutoCFO Enterprise</h1>
-          <p className="text-sm text-slate-400">
-            Autonomous invoice reconciliation, AI vision extraction, and human-in-the-loop exception handling.
-          </p>
-        </div>
-
-        <div className="p-6 rounded-2xl bg-slate-900/80 border border-slate-800 shadow-2xl backdrop-blur-md space-y-4">
-          <div className="flex items-center justify-center gap-2 text-xs text-indigo-300 font-medium">
-            <Lock className="h-4 w-4" />
-            <span>Protected by Clerk Enterprise Authentication</span>
-          </div>
-
-          <SignInButton mode="modal">
-            <Button className="w-full h-11 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm shadow-lg shadow-indigo-600/30 gap-2">
-              <span>Sign In to Access Dashboard</span>
-              <ArrowRight className="h-4 w-4" />
-            </Button>
-          </SignInButton>
-
-          <div className="flex items-center justify-center gap-4 text-[11px] text-slate-500 pt-2 border-t border-slate-800">
-            <span className="flex items-center gap-1">
-              <ShieldCheck className="h-3 w-3 text-emerald-400" /> RS256 JWT
-            </span>
-            <span>•</span>
-            <span className="flex items-center gap-1">
-              <Sparkles className="h-3 w-3 text-amber-400" /> RabbitMQ Celery
-            </span>
-          </div>
-        </div>
+      {/* Main Content Area: Automatically adjusts margin for sidebar and bottom padding for mobile dock */}
+      <div
+        className={cn(
+          'flex-1 flex flex-col min-h-screen w-full transition-all duration-300 ease-in-out',
+          collapsed ? 'md:pl-[72px]' : 'md:pl-64',
+          'pb-28 sm:pb-24 md:pb-6'
+        )}
+      >
+        <main className="flex-1 max-w-7xl w-full mx-auto px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-6">
+          <Routes>
+            <Route path="/" element={<DashboardPage />} />
+            <Route path="/cash-flow" element={<CashFlowPage />} />
+            <Route path="/reconciliation" element={<ReconciliationPage />} />
+            <Route path="/find-invoice" element={<FindInvoicePage />} />
+            <Route path="/search" element={<FindInvoicePage />} />
+            <Route path="/invoices" element={<InvoicesPage />} />
+            <Route path="/ledger" element={<LedgerPage />} />
+            <Route path="/split-reconciliation" element={<SplitReconciliationPage />} />
+            <Route path="/duplicates" element={<DuplicateReviewDashboard />} />
+            <Route path="/alerts" element={<AlertsPage />} />
+            <Route path="/reminders" element={<RemindersPage />} />
+            <Route path="/merge" element={<FileMergePage />} />
+            <Route path="/history" element={<HistoryPage />} />
+            <Route path="/billing" element={<BillingPage />} />
+            <Route
+              path="/settings/companies"
+              element={
+                <OrgAdminRoute>
+                  <CompaniesPage />
+                </OrgAdminRoute>
+              }
+            />
+            <Route
+              path="/settings/team"
+              element={
+                <OrgAdminRoute>
+                  <TeamPage />
+                </OrgAdminRoute>
+              }
+            />
+            <Route
+              path="/settings/roles"
+              element={
+                <OrgAdminRoute>
+                  <RolesPage />
+                </OrgAdminRoute>
+              }
+            />
+            <Route
+              path="/settings/audit-logs"
+              element={
+                <OrgAdminRoute>
+                  <AuditLogPage />
+                </OrgAdminRoute>
+              }
+            />
+            <Route
+              path="/settings/api"
+              element={
+                <OrgAdminRoute>
+                  <ApiKeysPage />
+                </OrgAdminRoute>
+              }
+            />
+            <Route path="/docs" element={<DocsPage />} />
+            <Route path="/support" element={<SupportPage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </main>
       </div>
     </div>
   )
 }
 
-// Clerk Authentication Hook bridge
-function ClerkAuthBridge() {
-  const { getToken } = useAuth()
+function AppContent() {
+  const { isAuthenticated, isLoading } = useAuth()
 
-  useEffect(() => {
-    setAuthTokenGetter(getToken)
-  }, [getToken])
+  if (isLoading) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center text-slate-400 gap-3">
+        <Loader2 className="h-8 w-8 text-cyan-500 animate-spin" />
+        <p className="text-xs font-medium tracking-wide">Loading SynaptiFi Finance Portal...</p>
+      </div>
+    )
+  }
 
-  return (
-    <>
-      <SignedIn>
-        <AuthenticatedLayout showUserButton={true} />
-      </SignedIn>
-      <SignedOut>
-        <UnauthenticatedView />
-      </SignedOut>
-    </>
-  )
+  if (!isAuthenticated) {
+    return (
+      <Routes>
+        <Route path="/member-login" element={<AuthPage />} />
+        <Route path="*" element={<AuthPage />} />
+      </Routes>
+    )
+  }
+
+  return <AuthenticatedLayout />
 }
 
-export default function App({ isClerkConfigured = false }: AppProps) {
+export default function App() {
   return (
-    <BrowserRouter>
-      {isClerkConfigured ? (
-        <ClerkAuthBridge />
-      ) : (
-        <AuthenticatedLayout showUserButton={false} />
-      )}
-    </BrowserRouter>
+    <ErrorBoundary>
+      <TooltipProvider>
+        <AuthProvider>
+          <BrowserRouter>
+            <AppContent />
+          </BrowserRouter>
+          {/* Global Production Toast Notifications (Sonner) */}
+          <Toaster />
+        </AuthProvider>
+      </TooltipProvider>
+    </ErrorBoundary>
   )
 }

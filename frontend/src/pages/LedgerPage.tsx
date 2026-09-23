@@ -17,6 +17,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
+import { toast } from '@/components/ui/sonner'
 import {
   Landmark,
   PlusCircle,
@@ -29,6 +30,7 @@ import {
 import { fetchLedger, createLedgerEntry } from '../services/api'
 import type { BankLedger } from '../types'
 import { useLazyLoad } from '../hooks/useLazyLoad'
+import { BankStatementUpload } from '../components/BankStatementUpload'
 
 export function LedgerPage() {
   const [ledgerEntries, setLedgerEntries] = useState<BankLedger[]>([])
@@ -59,6 +61,10 @@ export function LedgerPage() {
       setLedgerEntries(data)
     } catch (err: unknown) {
       console.error('Failed to load bank ledger:', err)
+      const msg = err instanceof Error ? err.message : 'Could not fetch bank ledger'
+      toast.error('Ledger Sync Error', {
+        description: msg,
+      })
     } finally {
       setLoading(false)
     }
@@ -74,16 +80,22 @@ export function LedgerPage() {
     setFormSuccess(null)
 
     if (!transactionDate) {
-      setFormError('Please choose a transaction date.')
+      const err = 'Please choose a transaction date.'
+      setFormError(err)
+      toast.error(err)
       return
     }
     const numAmount = parseFloat(amount)
     if (isNaN(numAmount) || numAmount <= 0) {
-      setFormError('Please enter a valid deposit amount greater than $0.00.')
+      const err = 'Please enter a valid deposit amount greater than $0.00.'
+      setFormError(err)
+      toast.error(err)
       return
     }
     if (!description.trim()) {
-      setFormError('Please enter a description or wire memo.')
+      const err = 'Please enter a description or wire memo.'
+      setFormError(err)
+      toast.error(err)
       return
     }
 
@@ -95,14 +107,20 @@ export function LedgerPage() {
         description: description.trim(),
       })
 
-      setFormSuccess(
-        `Recorded Bank Transaction #${newEntry.id} for $${newEntry.received_amount.toFixed(2)}!`
-      )
+      const successMsg = `Recorded Bank Transaction #${newEntry.id} for $${newEntry.received_amount.toFixed(2)}!`
+      setFormSuccess(successMsg)
+      toast.success('Deposit Recorded', {
+        description: successMsg,
+      })
       setAmount('')
       setDescription('')
       await loadLedger()
     } catch (err: unknown) {
-      setFormError(err instanceof Error ? err.message : 'Failed to record bank transaction.')
+      const errMsg = err instanceof Error ? err.message : 'Failed to record bank transaction.'
+      setFormError(errMsg)
+      toast.error('Record Failed', {
+        description: errMsg,
+      })
     } finally {
       setSubmitting(false)
     }
@@ -133,6 +151,7 @@ export function LedgerPage() {
     const term = searchTerm.toLowerCase()
     return (
       entry.description.toLowerCase().includes(term) ||
+      (entry.reference_id && entry.reference_id.toLowerCase().includes(term)) ||
       String(entry.id).includes(term) ||
       String(entry.received_amount).includes(term)
     )
@@ -146,7 +165,13 @@ export function LedgerPage() {
     sentinelRef: ledgerSentinelRef,
     visibleCount: visibleEntriesCount,
     totalCount: totalEntriesCount,
-  } = useLazyLoad(filteredEntries, { batchSize: 15, stepSize: 10 })
+    loadMore: loadMoreEntries,
+    loadAll: loadAllEntries,
+  } = useLazyLoad(filteredEntries, {
+    batchSize: 15,
+    stepSize: 10,
+    resetKey: `${filterMatched}-${searchTerm}`,
+  })
 
   const totalDeposits = ledgerEntries.reduce((sum, e) => sum + (e.received_amount || 0), 0)
   const matchedCount = ledgerEntries.filter((e) => e.is_matched).length
@@ -221,6 +246,9 @@ export function LedgerPage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* AI Bank Statement & Transaction Extraction Section */}
+      <BankStatementUpload onUploadSuccess={loadLedger} />
 
       {/* Form Card: Add Bank Transaction */}
       <Card className="shadow-sm border-border">
@@ -321,7 +349,7 @@ export function LedgerPage() {
               </Badge>
             </div>
             <CardDescription className="text-xs mt-0.5">
-              Live ledger entries fetched from <code className="text-[11px] bg-muted px-1 py-0.5 rounded">GET /api/ledger/</code>
+              Verified bank transaction records matched against accounts payable.
             </CardDescription>
           </div>
 
@@ -377,30 +405,30 @@ export function LedgerPage() {
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <Table>
+              <Table className="w-full table-fixed min-w-[800px]">
                 <TableHeader>
                   <TableRow className="bg-muted/40 hover:bg-muted/40">
-                    <TableHead className="w-16">ID</TableHead>
-                    <TableHead>Date</TableHead>
-                    <TableHead>Received Amount</TableHead>
-                    <TableHead className="min-w-[220px]">Description / Memo</TableHead>
-                    <TableHead>Matching Status</TableHead>
-                    <TableHead>Matched Invoice</TableHead>
+                    <TableHead className="w-[12%]">ID</TableHead>
+                    <TableHead className="w-[14%]">Date</TableHead>
+                    <TableHead className="w-[14%]">Received Amount</TableHead>
+                    <TableHead className="w-[32%]">Description / Memo</TableHead>
+                    <TableHead className="w-[14%]">Matching Status</TableHead>
+                    <TableHead className="w-[14%]">Matched Invoice</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {visibleEntries.map((entry) => (
                     <TableRow key={entry.id} className="hover:bg-muted/30">
-                      <TableCell className="font-mono text-xs font-semibold">
-                        #{String(entry.id).padStart(3, '0')}
+                      <TableCell className="font-mono text-xs font-semibold truncate" title={entry.reference_id || ('TXN-' + String(entry.id).padStart(4, '0'))}>
+                        {entry.reference_id || ('TXN-' + String(entry.id).padStart(4, '0'))}
                       </TableCell>
-                      <TableCell className="text-xs text-muted-foreground">
+                      <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
                         {formatDate(entry.transaction_date)}
                       </TableCell>
-                      <TableCell className="font-semibold text-emerald-600 dark:text-emerald-400">
+                      <TableCell className="font-semibold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
                         {formatCurrency(entry.received_amount)}
                       </TableCell>
-                      <TableCell className="text-xs font-medium text-foreground">
+                      <TableCell className="text-xs font-medium text-foreground truncate" title={entry.description}>
                         {entry.description}
                       </TableCell>
                       <TableCell>
@@ -417,7 +445,7 @@ export function LedgerPage() {
                       <TableCell className="text-xs font-mono">
                         {entry.matched_invoice_id ? (
                           <span className="font-medium text-primary">
-                            #INV-{String(entry.matched_invoice_id).padStart(3, '0')}
+                            INV-{String(entry.matched_invoice_id).padStart(4, '0')}
                           </span>
                         ) : (
                           <span className="text-muted-foreground">—</span>
@@ -431,7 +459,7 @@ export function LedgerPage() {
               {/* Lazy Loading Sentinel Bar */}
               <div
                 ref={ledgerSentinelRef}
-                className="p-3 border-t border-border flex items-center justify-between text-xs text-muted-foreground bg-muted/20"
+                className="p-3 border-t border-border flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-muted-foreground bg-muted/20"
               >
                 <div className="flex items-center gap-2">
                   {loadingMoreEntries && <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />}
@@ -441,9 +469,38 @@ export function LedgerPage() {
                   </span>
                 </div>
                 {hasMoreEntries ? (
-                  <span className="text-[11px] text-muted-foreground">Scroll down to load more</span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-muted-foreground hidden md:inline">
+                      Auto-loading on scroll
+                    </span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={loadingMoreEntries}
+                      onClick={loadMoreEntries}
+                      className="h-7 text-xs px-2.5"
+                    >
+                      {loadingMoreEntries ? (
+                        <>
+                          <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                          Loading...
+                        </>
+                      ) : (
+                        'Load More (+10)'
+                      )}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={loadAllEntries}
+                      className="h-7 text-xs px-2.5 text-primary hover:text-primary hover:bg-primary/10"
+                    >
+                      Show All ({totalEntriesCount})
+                    </Button>
+                  </div>
                 ) : totalEntriesCount > 0 ? (
-                  <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                  <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
                     All bank transactions loaded
                   </span>
                 ) : null}

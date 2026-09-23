@@ -1,4 +1,5 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useMemo } from 'react'
+import { Link } from 'react-router-dom'
 import {
   Card,
   CardHeader,
@@ -16,862 +17,764 @@ import {
 } from '@/components/ui/table'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { Input } from '@/components/ui/input'
-import { Textarea } from '@/components/ui/textarea'
+import { toast } from '@/components/ui/sonner'
 import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogFooter,
-  DialogTitle,
-  DialogDescription,
-} from '@/components/ui/dialog'
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+  PieChart,
+  Pie,
+  Cell,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+} from 'recharts'
 import {
-  Sparkles,
   CheckCircle2,
-  XCircle,
   AlertTriangle,
   FileText,
   Clock,
   TrendingUp,
   RefreshCw,
-  Loader2,
-  ShieldAlert,
   Bot,
+  ExternalLink,
+  ArrowRight,
+  Building2,
+  DollarSign,
+  Layers,
+  ShieldCheck,
+  Activity,
+  ArrowUpRight,
+  Database,
   Mail,
-  Send,
-  AlertCircle,
 } from 'lucide-react'
 import {
-  fetchEmailStatus,
   fetchStats,
   fetchExceptions,
-  resolveException,
-  runReconciliation,
-  sendVendorEmail,
+  fetchInvoices,
+  fetchEmailStatus,
 } from '../services/api'
-import type { DashboardStats, EmailConfigStatus, Invoice, BannerNotification, ReconciliationResponse } from '../types'
-import { useLazyLoad } from '../hooks/useLazyLoad'
+import type { DashboardStats, Invoice, EmailConfigStatus } from '../types'
+
+const STATUS_COLORS: Record<string, string> = {
+  paid: '#10b981',      // Emerald 500
+  pending: '#f59e0b',   // Amber 500
+  exception_human_review: '#f43f5e', // Rose 500
+  rejected: '#64748b',  // Slate 500
+}
 
 export function DashboardPage() {
   const [stats, setStats] = useState<DashboardStats | null>(null)
+  const [invoices, setInvoices] = useState<Invoice[]>([])
   const [exceptions, setExceptions] = useState<Invoice[]>([])
   const [emailConfig, setEmailConfig] = useState<EmailConfigStatus | null>(null)
-  const [loadingStats, setLoadingStats] = useState(true)
-  const [loadingExceptions, setLoadingExceptions] = useState(true)
-  const [reconciling, setReconciling] = useState(false)
-  const [processingId, setProcessingId] = useState<number | null>(null)
-  const [notification, setNotification] = useState<BannerNotification | null>(null)
-  const [lastReconResult, setLastReconResult] = useState<ReconciliationResponse | null>(null)
+  const [loading, setLoading] = useState(true)
 
-  // Autonomous Vendor Follow-up (Auto-Email) Dialog State
-  const [reviewingEmailInvoice, setReviewingEmailInvoice] = useState<Invoice | null>(null)
-  const [emailRecipient, setEmailRecipient] = useState('')
-  const [emailDraftText, setEmailDraftText] = useState('')
-  const [sendingEmail, setSendingEmail] = useState(false)
-
-  // Modal / prompt state for custom resolution note (optional)
-  const [resolvingItem, setResolvingItem] = useState<{
-    invoice: Invoice
-    action: 'paid' | 'rejected'
-  } | null>(null)
-  const [resolutionNote, setResolutionNote] = useState('')
-
-  const loadData = useCallback(async () => {
-    setLoadingStats(true)
-    setLoadingExceptions(true)
+  const loadDashboardData = useCallback(async () => {
+    setLoading(true)
     try {
-      const [statsData, exceptionsData, emailStatus] = await Promise.all([
+      const [statsData, invoicesData, exceptionsData, emailData] = await Promise.all([
         fetchStats(),
+        fetchInvoices(undefined, 1000),
         fetchExceptions(),
         fetchEmailStatus().catch(() => null),
       ])
       setStats(statsData)
+      setInvoices(invoicesData)
       setExceptions(exceptionsData)
-      if (emailStatus) setEmailConfig(emailStatus)
-      setExceptions(exceptionsData)
+      if (emailData) setEmailConfig(emailData)
     } catch (err: unknown) {
-      console.error('Failed to load dashboard data:', err)
-      setNotification({
-        type: 'destructive',
-        message: err instanceof Error ? err.message : 'Could not fetch dashboard metrics',
+      console.error('Failed to load dashboard metrics:', err)
+      const errMsg = err instanceof Error ? err.message : 'Failed to fetch executive data'
+      toast.error('Dashboard Sync Error', {
+        description: errMsg,
       })
     } finally {
-      setLoadingStats(false)
-      setLoadingExceptions(false)
+      setLoading(false)
     }
   }, [])
 
   useEffect(() => {
-    loadData()
-  }, [loadData])
+    loadDashboardData()
+  }, [loadDashboardData])
 
-  // Execute AI Agent Reconciliation
-  const handleRunReconciliation = async () => {
-    setReconciling(true)
-    setNotification(null)
-    setLastReconResult(null)
-    try {
-      const result = await runReconciliation()
-      setLastReconResult(result)
-      setNotification({
-        type: 'success',
-        message: 'AI Reconciliation engine completed successfully!',
-        subMessage: `Processed: ${result.total_processed} | Auto-paid: ${result.reconciled_paid_count} | Flagged for review: ${result.flagged_exception_count}`,
-      })
-      // Refresh dashboard stats and exceptions queue
-      await loadData()
-    } catch (err: unknown) {
-      console.error('Reconciliation execution error:', err)
-      setNotification({
-        type: 'destructive',
-        message: err instanceof Error ? err.message : 'AI Reconciliation execution failed.',
-      })
-    } finally {
-      setReconciling(false)
-    }
-  }
-
-  // Open resolution dialog
-  const openResolveDialog = (invoice: Invoice, action: 'paid' | 'rejected') => {
-    setResolvingItem({ invoice, action })
-    setResolutionNote(
-      action === 'paid'
-        ? 'Verified payment record manually via bank portal.'
-        : 'Disputed amount / duplicate invoice rejected by CFO.'
-    )
-  }
-
-  // Confirm resolution action
-  const confirmResolve = async () => {
-    if (!resolvingItem) return
-    const { invoice, action } = resolvingItem
-    setProcessingId(invoice.id)
-    try {
-      await resolveException(invoice.id, action, resolutionNote.trim())
-      setExceptions((prev) => prev.filter((item) => item.id !== invoice.id))
-      setNotification({
-        type: action === 'paid' ? 'success' : 'destructive',
-        message: `Invoice #${invoice.id} (${invoice.vendor_name}) marked as ${action.toUpperCase()}.`,
-      })
-      setResolvingItem(null)
-      // Refresh statistics
-      const updatedStats = await fetchStats().catch(() => null)
-      if (updatedStats) setStats(updatedStats)
-    } catch (err: unknown) {
-      alert(`Error resolving exception: ${err instanceof Error ? err.message : 'Failed to resolve'}`)
-    } finally {
-      setProcessingId(null)
-    }
-  }
-
-  // Helper to remove any markdown ** asterisks and formatting symbols from email drafts
-  const cleanEmailContent = (text: string): string => {
-    if (!text) return ''
-    return text
-      .replace(/\*\*([^*]+)\*\*/g, '$1')
-      .replace(/\*([^*]+)\*/g, '$1')
-      .replace(/__([^_]+)__/g, '$1')
-      .replace(/_([^_]+)_/g, '$1')
-      .replace(/^#{1,6}\s*/gm, '')
-      .replace(/^\s*\*\s+/gm, ' - ')
-      .replace(/^[ \t]*[-*_]{3,}[ \t]*$/gm, '')
-      .replace(/\*\*/g, '')
-      .replace(/`/g, '')
-      .trim()
-  }
-
-  // Progressive scroll-based lazy loading for exceptions queue
-  const {
-    visibleItems: visibleExceptions,
-    hasMore: hasMoreExceptions,
-    isLoadingMore: loadingMoreExceptions,
-    sentinelRef: exceptionsSentinelRef,
-    visibleCount: visibleExceptionsCount,
-    totalCount: totalExceptionsCount,
-    loadMore: loadMoreExceptions,
-  } = useLazyLoad(exceptions, { batchSize: 10, stepSize: 10, resetKey: exceptions.length })
-
-  // Open Autonomous Vendor Email Dialog
-  const openEmailDialog = (invoice: Invoice) => {
-    setReviewingEmailInvoice(invoice)
-    const fallbackEmail = `billing@${invoice.vendor_name.toLowerCase().replace(/[^a-z0-9]/g, '')}.com`
-    setEmailRecipient(invoice.vendor_email || fallbackEmail)
-
-    if (invoice.draft_email_content && invoice.draft_email_content.trim()) {
-      setEmailDraftText(cleanEmailContent(invoice.draft_email_content))
-    } else {
-      setEmailDraftText(
-        `Subject: Payment Discrepancy Notice – Invoice #INV-${invoice.id} [${invoice.vendor_name}]
-
-Dear ${invoice.vendor_name} Accounts Receivable Team,
-
-I hope this message finds you well. I am writing on behalf of the AutoCFO Finance Team regarding Invoice #INV-${invoice.id} for ${formatCurrency(invoice.amount)} due on ${formatDate(invoice.due_date)}.
-
-During our autonomous financial reconciliation process, our system identified an unresolved payment discrepancy:
- - Invoiced Amount: ${formatCurrency(invoice.amount)}
- - Ledger Record: No matching deposit identified in our bank ledger
- - Discrepancy Reason: ${cleanEmailContent(invoice.resolution_notes || 'Flagged for human review')}
-
-To ensure accurate accounting and maintain up-to-date ledger balances, could you kindly review your records and provide updated remittance advice or an account statement?
-
-Thank you for your prompt assistance.
-
-Sincerely,
-
-AutoCFO Autonomous Finance Team
-accounts@autocfo.com`
-      )
-    }
-  }
-
-  // Dispatch Email to Vendor (Simulated SMTP for Hackathon Demo)
-  const handleSendEmail = async () => {
-    if (!reviewingEmailInvoice) return
-    setSendingEmail(true)
-    try {
-      const response = await sendVendorEmail(reviewingEmailInvoice.id, {
-        vendor_email: emailRecipient.trim(),
-        email_content: emailDraftText.trim(),
-      })
-
-      setNotification({
-        type: 'success',
-        message: response.is_real_email
-          ? `Real email sent via Gmail (${response.sender_email || emailConfig?.sender_email || 'SMTP'})!`
-          : 'Vendor email simulated and logged!',
-        subMessage: `Dispatched to ${response.vendor_email} for Invoice #INV-${reviewingEmailInvoice.id}.`,
-      })
-
-      // Update local invoice state
-      setExceptions((prev) =>
-        prev.map((item) =>
-          item.id === reviewingEmailInvoice.id
-            ? {
-                ...item,
-                vendor_email: response.vendor_email,
-                draft_email_content: response.email_content,
-                resolution_notes: `${item.resolution_notes || ''} | Dispatched follow-up email to ${response.vendor_email}`,
-              }
-            : item
-        )
-      )
-
-      setReviewingEmailInvoice(null)
-    } catch (err: unknown) {
-      alert(`Error sending email: ${err instanceof Error ? err.message : 'Failed to dispatch email'}`)
-    } finally {
-      setSendingEmail(false)
-    }
-  }
-
-  const formatCurrency = (amount: number) => {
+  const formatCurrency = (val: number) => {
     return new Intl.NumberFormat('en-US', {
       style: 'currency',
       currency: 'USD',
-    }).format(amount)
+      maximumFractionDigits: 0,
+    }).format(val)
   }
 
-  const formatDate = (dateStr: string) => {
-    if (!dateStr) return 'N/A'
-    const parts = dateStr.split('-')
-    if (parts.length === 3) {
-      return new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])).toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-      })
-    }
-    return dateStr
+  const formatCurrencyDetailed = (val: number) => {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: 'USD',
+      minimumFractionDigits: 2,
+    }).format(val)
   }
+
+  // Aggregate monthly invoice data for the timeline trend chart
+  const monthlyChartData = useMemo(() => {
+    if (!invoices || invoices.length === 0) {
+      return [
+        { month: 'Aug 2026', total: 42000, reconciled: 38000, pending: 4000 },
+        { month: 'Sep 2026', total: 68000, reconciled: 54000, pending: 14000 },
+        { month: 'Oct 2026', total: 55000, reconciled: 49000, pending: 6000 },
+      ]
+    }
+
+    const monthMap: Record<string, { total: number; reconciled: number; pending: number }> = {}
+
+    invoices.forEach((inv) => {
+      let monthLabel = 'Recent'
+      if (inv.due_date) {
+        try {
+          const d = new Date(inv.due_date)
+          if (!isNaN(d.getTime())) {
+            monthLabel = d.toLocaleString('en-US', { month: 'short', year: 'numeric' })
+          }
+        } catch {
+          // fallback
+        }
+      }
+
+      if (!monthMap[monthLabel]) {
+        monthMap[monthLabel] = { total: 0, reconciled: 0, pending: 0 }
+      }
+
+      monthMap[monthLabel].total += inv.amount
+      if (inv.status === 'paid') {
+        monthMap[monthLabel].reconciled += inv.amount
+      } else {
+        monthMap[monthLabel].pending += inv.amount
+      }
+    })
+
+    const chartItems = Object.entries(monthMap).map(([month, data]) => ({
+      month,
+      total: Math.round(data.total),
+      reconciled: Math.round(data.reconciled),
+      pending: Math.round(data.pending),
+    }))
+
+    return chartItems.length > 0 ? chartItems.slice(-6) : [
+      { month: 'Current Period', total: stats?.total_invoice_amount || 0, reconciled: 0, pending: stats?.total_invoice_amount || 0 },
+    ]
+  }, [invoices, stats])
+
+  // Donut chart status breakdown data
+  const statusPieData = useMemo(() => {
+    if (!stats) return []
+    return [
+      { name: 'Auto-Reconciled', value: stats.paid_count, color: STATUS_COLORS.paid },
+      { name: 'Pending Matching', value: stats.pending_count, color: STATUS_COLORS.pending },
+      { name: 'Review Exceptions', value: stats.exception_count, color: STATUS_COLORS.exception_human_review },
+      { name: 'Rejected / Disputed', value: stats.rejected_count, color: STATUS_COLORS.rejected },
+    ].filter((item) => item.value > 0)
+  }, [stats])
+
+  // Top 5 Vendors by Volume
+  const topVendorsData = useMemo(() => {
+    if (!invoices || invoices.length === 0) return []
+
+    const vendorMap: Record<string, { amount: number; count: number }> = {}
+    invoices.forEach((inv) => {
+      const v = inv.vendor_name || 'Unknown'
+      if (!vendorMap[v]) {
+        vendorMap[v] = { amount: 0, count: 0 }
+      }
+      vendorMap[v].amount += inv.amount
+      vendorMap[v].count += 1
+    })
+
+    return Object.entries(vendorMap)
+      .map(([name, data]) => ({
+        name: name.length > 18 ? name.substring(0, 16) + '...' : name,
+        fullName: name,
+        amount: Math.round(data.amount),
+        count: data.count,
+      }))
+      .sort((a, b) => b.amount - a.amount)
+      .slice(0, 5)
+  }, [invoices])
+
+  // Recent 6 Audit / Invoice activities
+  const recentActivities = useMemo(() => {
+    if (!invoices || invoices.length === 0) return []
+    return [...invoices]
+      .sort((a, b) => b.id - a.id)
+      .slice(0, 6)
+  }, [invoices])
 
   return (
-    <div className="space-y-8">
-      {/* Top Banner & AI Reconciliation Trigger Bar */}
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 p-6 rounded-2xl bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 text-white shadow-xl">
-        <div className="space-y-1.5">
+    <div className="space-y-6">
+      {/* 1. Executive CFO Header & Quick Controls */}
+      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 pb-2 border-b border-border/60">
+        <div className="space-y-1">
           <div className="flex items-center gap-2.5">
-            <span className="p-1.5 rounded-lg bg-indigo-500/20 text-indigo-300 ring-1 ring-indigo-400/30">
-              <Bot className="h-5 w-5" />
-            </span>
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
-              Autonomous CFO Command Center
+            <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-foreground">
+              Executive Financial Command Center
             </h1>
+            <Badge variant="outline" className="text-[10px] font-medium border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 gap-1">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              Live Telemetry
+            </Badge>
           </div>
-          <p className="text-sm text-slate-300 max-w-2xl">
-            Autonomous multi-way matching for vendor invoices and bank transactions. Ambiguities and anomalies are routed into the Human-in-the-Loop review queue.
+          <p className="text-xs sm:text-sm text-muted-foreground">
+            Autonomous multi-way reconciliation, cash flow velocity, and audit compliance monitoring.
           </p>
         </div>
 
-        {/* Prominent Run Reconciliation Button */}
-        <div className="flex items-center gap-3">
+        {/* Executive Action Shortcuts */}
+        <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
           <Button
-            onClick={loadData}
             variant="outline"
-            className="border-slate-700 bg-slate-800/80 text-slate-200 hover:bg-slate-700 hover:text-white"
-            title="Refresh dashboard data"
+            size="sm"
+            onClick={loadDashboardData}
+            disabled={loading}
+            className="border-border text-foreground hover:bg-muted text-xs h-9 px-3 gap-1.5"
+            title="Refresh analytics telemetry"
           >
-            <RefreshCw className={`h-4 w-4 ${loadingStats || loadingExceptions ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">Refresh</span>
           </Button>
 
-          <Button
-            onClick={handleRunReconciliation}
-            disabled={reconciling}
-            className="bg-indigo-500 hover:bg-indigo-600 text-white shadow-lg shadow-indigo-500/30 px-5 py-2.5 font-semibold text-sm h-11 transition-all"
-          >
-            {reconciling ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Matching Invoices...
-              </>
-            ) : (
-              <>
-                <Sparkles className="h-4 w-4 text-amber-300" />
-                Run AI Reconciliation
-              </>
-            )}
-          </Button>
+          <Link to="/cash-flow">
+            <Button
+              variant="outline"
+              size="sm"
+              className="border-border text-foreground hover:bg-muted text-xs h-9 px-3 gap-1.5"
+            >
+              <TrendingUp className="h-3.5 w-3.5 text-cyan-500" />
+              <span>Cash Flow</span>
+            </Button>
+          </Link>
+
+          <Link to="/invoices">
+            <Button
+              variant="outline"
+              size="sm"
+              className="border-border text-foreground hover:bg-muted text-xs h-9 px-3 gap-1.5"
+            >
+              <FileText className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>Invoices</span>
+            </Button>
+          </Link>
+
+          <Link to="/reconciliation">
+            <Button
+              size="sm"
+              className="bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs h-9 px-3.5 gap-2 shadow-sm shadow-indigo-600/25"
+            >
+              <Bot className="h-4 w-4" />
+              <span>AI Reconciliation</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Button>
+          </Link>
         </div>
       </div>
 
-      {/* Notification Toast / Banner */}
-      {notification && (
-        <div
-          className={`p-4 rounded-xl border transition-all ${
-            notification.type === 'success'
-              ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
-              : notification.type === 'destructive'
-              ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
-              : 'bg-blue-50 dark:bg-blue-950/30 border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-200'
-          }`}
-        >
-          <div className="flex items-start justify-between">
-            <div className="flex items-start gap-3">
-              {notification.type === 'success' ? (
-                <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
-              ) : notification.type === 'destructive' ? (
-                <AlertTriangle className="h-5 w-5 text-rose-600 shrink-0 mt-0.5" />
-              ) : (
-                <Sparkles className="h-5 w-5 text-blue-600 shrink-0 mt-0.5" />
-              )}
-              <div>
-                <p className="font-semibold text-sm">{notification.message}</p>
-                {notification.subMessage && (
-                  <p className="text-xs opacity-90 mt-0.5">{notification.subMessage}</p>
-                )}
-              </div>
-            </div>
-            <button
-              onClick={() => setNotification(null)}
-              className="text-xs opacity-60 hover:opacity-100 p-1"
-            >
-              ✕
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Latest AI Reconciliation Run Breakdown */}
-      {lastReconResult && lastReconResult.details && lastReconResult.details.length > 0 && (
-        <Card className="border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/30 dark:bg-indigo-950/20 shadow-xs">
-          <CardHeader className="pb-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Bot className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                <CardTitle className="text-xs font-bold uppercase tracking-wider text-indigo-900 dark:text-indigo-200">
-                  Latest AI Reconciliation Outcome Details
-                </CardTitle>
-              </div>
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() => setLastReconResult(null)}
-                className="text-xs text-muted-foreground hover:text-foreground"
-              >
-                Dismiss
-              </Button>
-            </div>
-          </CardHeader>
-          <CardContent className="pt-0">
-            <div className="space-y-1.5">
-              {lastReconResult.details.map((item) => (
-                <div
-                  key={item.invoice_id}
-                  className="flex flex-col sm:flex-row sm:items-center justify-between text-xs p-2.5 rounded-lg bg-background/90 border border-border/60 gap-2"
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono font-semibold">
-                      #INV-{String(item.invoice_id).padStart(3, '0')}
-                    </span>
-                    <span className="font-medium text-foreground">{item.vendor_name}</span>
-                    <span className="text-foreground font-semibold">
-                      {formatCurrency(item.amount)}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 justify-between sm:justify-end">
-                    <span className="text-[11px] text-muted-foreground truncate max-w-xs">
-                      {item.notes}
-                    </span>
-                    <Badge
-                      className={
-                        item.status === 'paid'
-                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                          : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                      }
-                    >
-                      {item.status === 'paid' ? 'Auto-Paid' : 'Flagged Exception'}
-                    </Badge>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* High-Level CFO Statistics Grid */}
+      {/* 2. Executive KPI Cards Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Total Invoices */}
-        <Card className="shadow-xs border-border/80">
+        {/* Total Invoiced Volume */}
+        <Card className="shadow-xs border-border/80 bg-card text-card-foreground">
           <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
             <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Total Invoices
+              Total Invoiced Volume
             </CardTitle>
-            <div className="p-2 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-blue-600">
-              <FileText className="h-4 w-4" />
+            <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400">
+              <DollarSign className="h-4 w-4" />
             </div>
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold tracking-tight">
-              {loadingStats ? '—' : stats?.total_invoices ?? 0}
+            <div className="text-2xl font-bold tracking-tight text-foreground">
+              {loading ? '—' : formatCurrency(stats?.total_invoice_amount ?? 0)}
             </div>
-            <p className="text-xs text-muted-foreground mt-1">
-              Volume: {stats ? formatCurrency(stats.total_invoice_amount) : '$0.00'}
-            </p>
+            <div className="flex items-center justify-between mt-1 text-xs text-muted-foreground">
+              <span>{stats?.total_invoices ?? 0} Invoices Tracked</span>
+              <span className="text-emerald-600 font-medium flex items-center gap-0.5">
+                <ArrowUpRight className="h-3 w-3" /> Active
+              </span>
+            </div>
           </CardContent>
         </Card>
 
-        {/* Pending Invoices */}
-        <Card className="shadow-xs border-border/80">
+        {/* Reconciled / Paid Amount */}
+        <Card className="shadow-xs border-border/80 bg-card text-card-foreground">
+          <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
+            <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Reconciled & Paid
+            </CardTitle>
+            <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400">
+              <ShieldCheck className="h-4 w-4" />
+            </div>
+          </CardHeader>
+          <CardContent>
+            <div className="text-2xl font-bold tracking-tight text-emerald-600 dark:text-emerald-400">
+              {loading ? '—' : `${(stats?.reconciliation_rate_percent ?? 0).toFixed(1)}%`}
+            </div>
+            <div className="flex items-center justify-between mt-1 text-xs text-muted-foreground">
+              <span>{stats?.paid_count ?? 0} Auto-reconciled</span>
+              <span className="font-semibold text-foreground">
+                {stats ? formatCurrency(stats.total_ledger_amount) : '$0'}
+              </span>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Pending Matching */}
+        <Card className="shadow-xs border-border/80 bg-card text-card-foreground">
           <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
             <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               Pending Matching
             </CardTitle>
-            <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-600">
+            <div className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400">
               <Clock className="h-4 w-4" />
             </div>
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold tracking-tight text-amber-600 dark:text-amber-400">
-              {loadingStats ? '—' : stats?.pending_count ?? 0}
+              {loading ? '—' : stats?.pending_count ?? 0}
             </div>
-            <p className="text-xs text-muted-foreground mt-1">
-              Awaiting next AI reconciliation run
-            </p>
+            <div className="flex items-center justify-between mt-1 text-xs text-muted-foreground">
+              <span>Ready for AI processing</span>
+              <Link to="/reconciliation" className="text-indigo-600 hover:underline font-medium">
+                Run Match →
+              </Link>
+            </div>
           </CardContent>
         </Card>
 
-        {/* Action Required: Exceptions */}
-        <Card className="shadow-xs border-rose-200 dark:border-rose-900/60 bg-rose-50/20 dark:bg-rose-950/10">
+        {/* Exceptions & Review Queue */}
+        <Card className="shadow-xs border-border/80 bg-card text-card-foreground">
           <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
-            <CardTitle className="text-xs font-semibold uppercase tracking-wider text-rose-700 dark:text-rose-400">
-              Human Review Needed
+            <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Exceptions Queue
             </CardTitle>
-            <div className="p-2 rounded-lg bg-rose-100 dark:bg-rose-900/50 text-rose-600">
-              <ShieldAlert className="h-4 w-4" />
+            <div className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400">
+              <AlertTriangle className="h-4 w-4" />
             </div>
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold tracking-tight text-rose-600 dark:text-rose-400">
-              {loadingExceptions ? '—' : exceptions.length}
+              {loading ? '—' : stats?.exception_count ?? 0}
             </div>
-            <p className="text-xs text-rose-600/80 dark:text-rose-300 mt-1 font-medium">
-              Exceptions requiring CFO action below
-            </p>
-          </CardContent>
-        </Card>
-
-        {/* Reconciliation Success Rate */}
-        <Card className="shadow-xs border-border/80">
-          <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
-            <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Auto-Match Rate
-            </CardTitle>
-            <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600">
-              <TrendingUp className="h-4 w-4" />
+            <div className="flex items-center justify-between mt-1 text-xs text-muted-foreground">
+              <span>Partial / Discrepancy</span>
+              <Link to="/reconciliation" className="text-rose-600 hover:underline font-medium">
+                Review →
+              </Link>
             </div>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold tracking-tight text-emerald-600 dark:text-emerald-400">
-              {loadingStats ? '—' : `${stats?.reconciliation_rate_percent.toFixed(1) ?? 0}%`}
-            </div>
-            <p className="text-xs text-muted-foreground mt-1">
-              {stats?.paid_count ?? 0} invoices paid & reconciled
-            </p>
           </CardContent>
         </Card>
       </div>
 
-      {/* Human-in-the-Loop Exceptions Table Section */}
-      <Card className="shadow-sm border-border">
-        <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between pb-4 gap-2">
-          <div>
-            <div className="flex items-center gap-2">
-              <CardTitle className="text-lg font-bold">Exceptions Review Queue</CardTitle>
-              <Badge variant={exceptions.length > 0 ? 'destructive' : 'secondary'} className="px-2 py-0.5">
-                {exceptions.length} {exceptions.length === 1 ? 'Exception' : 'Exceptions'}
-              </Badge>
+      {/* 3. Primary Charts & Analytics Row */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* Chart A: Monthly Financial Reconciliation Velocity (2 cols on large screen) */}
+        <Card className="lg:col-span-2 shadow-xs border-border/80 bg-card text-card-foreground">
+          <CardHeader className="pb-2">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+              <div>
+                <CardTitle className="text-sm font-bold flex items-center gap-2">
+                  <Activity className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                  Financial Volume & Reconciliation Trajectory
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Monthly invoiced liabilities vs reconciled bank payments
+                </CardDescription>
+              </div>
+              <div className="flex items-center gap-3 text-[11px] text-muted-foreground font-medium pt-1 sm:pt-0">
+                <span className="flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-xs bg-indigo-600" /> Invoiced Volume
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-xs bg-emerald-500" /> Reconciled
+                </span>
+              </div>
             </div>
-            <CardDescription className="text-xs mt-1">
-              Invoices with partial payments or unmatched bank ledger entries flagged by AutoCFO for human sign-off.
+          </CardHeader>
+          <CardContent className="pt-4">
+            <div className="h-[280px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={monthlyChartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="colorTotal" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#4f46e5" stopOpacity={0.4} />
+                      <stop offset="95%" stopColor="#4f46e5" stopOpacity={0.0} />
+                    </linearGradient>
+                    <linearGradient id="colorReconciled" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#10b981" stopOpacity={0.4} />
+                      <stop offset="95%" stopColor="#10b981" stopOpacity={0.0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-border/40" />
+                  <XAxis dataKey="month" tick={{ fontSize: 11 }} stroke="currentColor" className="text-muted-foreground" />
+                  <YAxis
+                    tick={{ fontSize: 11 }}
+                    stroke="currentColor"
+                    className="text-muted-foreground"
+                    tickFormatter={(val) => `$${val >= 1000 ? `${(val / 1000).toFixed(0)}k` : val}`}
+                  />
+                  <Tooltip
+                    formatter={(val: any) => [`$${Number(val || 0).toLocaleString()}`, '']}
+                    contentStyle={{
+                      backgroundColor: 'var(--card)',
+                      borderColor: 'var(--border)',
+                      borderRadius: '0.75rem',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="total"
+                    name="Invoiced"
+                    stroke="#4f46e5"
+                    strokeWidth={2}
+                    fillOpacity={1}
+                    fill="url(#colorTotal)"
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="reconciled"
+                    name="Reconciled"
+                    stroke="#10b981"
+                    strokeWidth={2}
+                    fillOpacity={1}
+                    fill="url(#colorReconciled)"
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Chart B: Portfolio Status Breakdown (Donut Chart) */}
+        <Card className="shadow-xs border-border/80 bg-card text-card-foreground flex flex-col">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm font-bold flex items-center gap-2">
+              <TrendingUp className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+              Invoice Status Distribution
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Autonomous matching & settlement health
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="pt-2 flex-1 flex flex-col justify-between">
+            <div className="h-[200px] w-full relative flex items-center justify-center">
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={statusPieData}
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={55}
+                    outerRadius={80}
+                    paddingAngle={4}
+                    dataKey="value"
+                  >
+                    {statusPieData.map((entry, index) => (
+                      <Cell key={`cell-${index}`} fill={entry.color} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    formatter={(value: any, name: any) => [`${value} invoices`, name]}
+                    contentStyle={{
+                      backgroundColor: 'var(--card)',
+                      borderColor: 'var(--border)',
+                      borderRadius: '0.5rem',
+                      fontSize: '11px',
+                    }}
+                  />
+                </PieChart>
+              </ResponsiveContainer>
+              <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                <span className="text-2xl font-extrabold text-foreground">{stats?.total_invoices ?? 0}</span>
+                <span className="text-[10px] text-muted-foreground uppercase tracking-wider font-semibold">Invoices</span>
+              </div>
+            </div>
+
+            {/* Legend badges */}
+            <div className="grid grid-cols-2 gap-2 pt-3 border-t border-border/50 text-xs">
+              <div className="flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 shrink-0" />
+                <span className="text-muted-foreground truncate">Paid ({stats?.paid_count ?? 0})</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-full bg-amber-500 shrink-0" />
+                <span className="text-muted-foreground truncate">Pending ({stats?.pending_count ?? 0})</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-full bg-rose-500 shrink-0" />
+                <span className="text-muted-foreground truncate">Exceptions ({stats?.exception_count ?? 0})</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-full bg-slate-500 shrink-0" />
+                <span className="text-muted-foreground truncate">Rejected ({stats?.rejected_count ?? 0})</span>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* 4. Secondary Analytics Row: Top Vendor Exposure & High-Priority Exceptions */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* Top 5 Vendors Exposure */}
+        <Card className="shadow-xs border-border/80 bg-card text-card-foreground">
+          <CardHeader className="pb-3">
+            <div className="flex items-center justify-between">
+              <CardTitle className="text-sm font-bold flex items-center gap-2">
+                <Building2 className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                Top Vendor Exposure
+              </CardTitle>
+              <Link to="/invoices" className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline">
+                View All
+              </Link>
+            </div>
+            <CardDescription className="text-xs">
+              Largest vendor accounts by total invoiced volume
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="pt-1">
+            <div className="space-y-3">
+              {topVendorsData.length === 0 ? (
+                <p className="text-xs text-muted-foreground text-center py-8">No vendor invoices available</p>
+              ) : (
+                topVendorsData.map((v) => {
+                  const maxAmount = topVendorsData[0]?.amount || 1
+                  const pct = Math.min(100, Math.round((v.amount / maxAmount) * 100))
+                  return (
+                    <div key={v.name} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-foreground truncate max-w-[160px]">{v.fullName}</span>
+                        <span className="font-mono text-muted-foreground">{formatCurrency(v.amount)}</span>
+                      </div>
+                      <div className="h-2 w-full bg-muted rounded-full overflow-hidden flex">
+                        <div
+                          className="h-full bg-indigo-600 rounded-full transition-all duration-500"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* High-Priority Exceptions Widget (2 cols) */}
+        <Card className="lg:col-span-2 shadow-xs border-border/80 bg-card text-card-foreground flex flex-col justify-between">
+          <CardHeader className="pb-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-rose-500" />
+                <CardTitle className="text-sm font-bold">
+                  Critical Exception Watchlist
+                </CardTitle>
+                <Badge variant="outline" className="text-[10px] border-rose-500/30 text-rose-600 dark:text-rose-400">
+                  {exceptions.length} Pending Resolution
+                </Badge>
+              </div>
+              <Link to="/reconciliation">
+                <Button variant="ghost" size="xs" className="text-xs text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 gap-1 font-semibold">
+                  <span>Open AI Review Queue</span>
+                  <ArrowRight className="h-3 w-3" />
+                </Button>
+              </Link>
+            </div>
+            <CardDescription className="text-xs">
+              Invoices with partial payments or bank discrepancies flagged for human sign-off
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="pt-0">
+            {exceptions.length === 0 ? (
+              <div className="py-8 text-center flex flex-col items-center justify-center">
+                <div className="p-2.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 mb-2">
+                  <CheckCircle2 className="h-6 w-6" />
+                </div>
+                <p className="text-xs font-semibold text-foreground">Zero Critical Discrepancies</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">All vendor invoices are fully reconciled with bank records.</p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {exceptions.slice(0, 3).map((exc) => (
+                  <div
+                    key={exc.id}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between p-3 rounded-xl bg-muted/40 border border-border/70 gap-2 text-xs"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <div className="h-8 w-8 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 flex items-center justify-center font-bold text-xs shrink-0">
+                        !
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-foreground">{exc.vendor_name}</span>
+                          <span className="font-mono text-muted-foreground">#INV-{exc.id}</span>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground truncate max-w-sm sm:max-w-md">
+                          {exc.reasoning || exc.resolution_notes || 'Discrepancy detected during matching'}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3 justify-between sm:justify-end shrink-0">
+                      <span className="font-bold text-foreground">{formatCurrencyDetailed(exc.amount)}</span>
+                      <Link to="/reconciliation">
+                        <Button size="xs" variant="outline" className="border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-[11px] h-7 px-2">
+                          Resolve
+                        </Button>
+                      </Link>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* 5. Production Audit Trail & Reconciliation Activity History Feed */}
+      <Card className="shadow-xs border-border/80 bg-card text-card-foreground">
+        <CardHeader className="pb-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <CardTitle className="text-sm font-bold flex items-center gap-2">
+              <Clock className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+              Live Audit Trail & Reconciliation Feed
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Chronological log of recent invoice processing, matching events, and compliance resolutions
             </CardDescription>
           </div>
+          <Link to="/history">
+            <Button variant="outline" size="sm" className="text-xs h-8 gap-1.5">
+              <span>View Full Audit History</span>
+              <ExternalLink className="h-3 w-3" />
+            </Button>
+          </Link>
         </CardHeader>
 
         <CardContent className="p-0">
-          {loadingExceptions ? (
-            <div className="py-12 flex flex-col items-center justify-center text-muted-foreground">
-              <Loader2 className="h-7 w-7 animate-spin mb-2 text-primary" />
-              <p className="text-sm font-medium">Loading exception queue...</p>
-            </div>
-          ) : exceptions.length === 0 ? (
-            <div className="py-16 px-4 flex flex-col items-center justify-center text-center">
-              <div className="h-12 w-12 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 flex items-center justify-center mb-3">
-                <CheckCircle2 className="h-6 w-6" />
-              </div>
-              <h3 className="text-base font-semibold text-foreground">Zero Exceptions Pending</h3>
-              <p className="text-xs text-muted-foreground max-w-md mt-1">
-                All invoices have either been automatically reconciled or resolved. Trigger reconciliation or add new invoices to evaluate more transactions.
-              </p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow className="bg-muted/40 hover:bg-muted/40">
-                    <TableHead className="w-20">ID</TableHead>
-                    <TableHead>Vendor</TableHead>
-                    <TableHead>Amount</TableHead>
-                    <TableHead>Due Date</TableHead>
-                    <TableHead className="min-w-[280px]">AI Discrepancy Note</TableHead>
-                    <TableHead className="text-right">Human Action</TableHead>
+          <div className="overflow-x-auto border-t border-border">
+            <Table>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className="w-24">Invoice</TableHead>
+                  <TableHead>Vendor & Remittance</TableHead>
+                  <TableHead className="w-32">Amount</TableHead>
+                  <TableHead className="w-28">Due Date</TableHead>
+                  <TableHead className="w-36">Status</TableHead>
+                  <TableHead>System & Audit Notes</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {recentActivities.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={6} className="text-center py-8 text-muted-foreground text-xs">
+                      No recent invoice records available
+                    </TableCell>
                   </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {visibleExceptions.map((inv) => (
-                    <TableRow key={inv.id} className="hover:bg-muted/30">
-                      <TableCell className="font-mono text-xs font-semibold">
-                        #INV-{String(inv.id).padStart(3, '0')}
+                ) : (
+                  recentActivities.map((item) => (
+                    <TableRow key={item.id} className="hover:bg-muted/40 text-xs">
+                      <TableCell className="font-mono font-semibold">
+                        {item.invoice_number || ('INV-' + String(item.id).padStart(4, '0'))}
                       </TableCell>
                       <TableCell>
-                        <span className="font-medium text-foreground">{inv.vendor_name}</span>
+                        <div className="flex flex-col">
+                          <span className="font-semibold text-foreground">{item.vendor_name}</span>
+                          <span className="text-[10px] text-muted-foreground font-mono">
+                            {item.vendor_email || 'Direct ERP Invoice'}
+                          </span>
+                        </div>
                       </TableCell>
                       <TableCell className="font-semibold text-foreground">
-                        {formatCurrency(inv.amount)}
+                        {formatCurrencyDetailed(item.amount)}
                       </TableCell>
-                      <TableCell className="text-xs text-muted-foreground">
-                        {formatDate(inv.due_date)}
+                      <TableCell className="font-mono text-muted-foreground">
+                        {item.due_date}
                       </TableCell>
                       <TableCell>
-                        <div className="flex items-start gap-1.5 p-2 rounded-md bg-amber-500/10 border border-amber-500/20 text-amber-900 dark:text-amber-200 text-xs">
-                          <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                          <span>{inv.resolution_notes || 'Flagged for human review'}</span>
-                        </div>
+                        <Badge
+                          className={
+                            item.status === 'paid'
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                              : item.status === 'exception_human_review'
+                              ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                              : item.status === 'rejected'
+                              ? 'bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/30'
+                              : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                          }
+                        >
+                          {item.status === 'paid'
+                            ? 'Auto-Reconciled'
+                            : item.status === 'exception_human_review'
+                            ? 'Review Exception'
+                            : item.status === 'rejected'
+                            ? 'Rejected'
+                            : 'Pending'}
+                        </Badge>
                       </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex items-center justify-end gap-2">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => openEmailDialog(inv)}
-                            className="border-indigo-300 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 gap-1.5 text-xs h-8"
-                            title="Review and dispatch autonomous vendor follow-up email"
-                          >
-                            <Mail className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-                            Review Email
-                          </Button>
-                          <Button
-                            size="sm"
-                            disabled={processingId === inv.id}
-                            onClick={() => openResolveDialog(inv, 'paid')}
-                            className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1 text-xs h-8"
-                          >
-                            {processingId === inv.id ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : (
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                            )}
-                            Approve
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="destructive"
-                            disabled={processingId === inv.id}
-                            onClick={() => openResolveDialog(inv, 'rejected')}
-                            className="gap-1 text-xs h-8"
-                          >
-                            {processingId === inv.id ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : (
-                              <XCircle className="h-3.5 w-3.5" />
-                            )}
-                            Reject
-                          </Button>
-                        </div>
+                      <TableCell className="text-muted-foreground text-[11px] truncate max-w-xs">
+                        {item.reasoning || item.resolution_notes || (item.status === 'paid' ? 'Auto-matched with bank ledger credit' : 'Awaiting reconciliation run')}
                       </TableCell>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-
-              {/* Lazy Loading Sentinel Bar */}
-              {totalExceptionsCount > 0 && (
-                <div
-                  ref={hasMoreExceptions ? exceptionsSentinelRef : undefined}
-                  className="p-3 border-t border-border flex items-center justify-between text-xs text-muted-foreground bg-muted/20"
-                >
-                  <div className="flex items-center gap-2">
-                    <span>
-                      Showing {visibleExceptionsCount} of {totalExceptionsCount}{' '}
-                      {totalExceptionsCount === 1 ? 'exception' : 'exceptions'}
-                    </span>
-                  </div>
-                  {hasMoreExceptions ? (
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] text-muted-foreground hidden sm:inline">
-                        Scroll down to load more
-                      </span>
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        disabled={loadingMoreExceptions}
-                        onClick={loadMoreExceptions}
-                        className="h-7 text-xs px-2.5"
-                      >
-                        {loadingMoreExceptions ? (
-                          <>
-                            <Loader2 className="h-3 w-3 animate-spin mr-1" />
-                            Loading...
-                          </>
-                        ) : (
-                          'Load More'
-                        )}
-                      </Button>
-                    </div>
-                  ) : (
-                    <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1">
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      All exceptions loaded
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </div>
         </CardContent>
       </Card>
 
-      {/* Autonomous Vendor Follow-up (Auto-Email) shadcn Dialog Modal */}
-      <Dialog
-        open={reviewingEmailInvoice !== null}
-        onOpenChange={(open) => {
-          if (!open) setReviewingEmailInvoice(null)
-        }}
-      >
-        <DialogContent className="max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
-          <DialogHeader className="border-b pb-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <div className="p-1.5 rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
-                  <Mail className="h-5 w-5" />
-                </div>
-                <div>
-                  <DialogTitle className="text-base font-bold">
-                    Autonomous Vendor Email Review
-                  </DialogTitle>
-                  <DialogDescription className="text-xs">
-                    Review, edit, and dispatch the discrepancy follow-up email drafted autonomously by AutoCFO.
-                  </DialogDescription>
-                </div>
-              </div>
-              {emailConfig?.is_configured ? (
-                <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-300 text-[10px] gap-1.5 py-0.5 self-start sm:self-center shrink-0">
-                  <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-                  Live Gmail Active: {emailConfig.sender_email}
-                </Badge>
-              ) : (
-                <Badge variant="outline" className="text-[10px] text-amber-600 border-amber-300 self-start sm:self-center shrink-0">
-                  Simulated SMTP
-                </Badge>
-              )}
-            </div>
-          </DialogHeader>
-
-          {reviewingEmailInvoice && (
-            <div className="space-y-4 py-2 overflow-y-auto pr-1">
-              {/* Recipient & Metadata Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-lg bg-muted/40 border border-border/80 text-xs">
-                <div>
-                  <label className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block mb-1">
-                    From (Sender)
-                  </label>
-                  <Input
-                    readOnly
-                    value={emailConfig?.sender_email || 'guptaashish2531@gmail.com'}
-                    className="h-8 text-xs bg-muted/50 font-mono text-muted-foreground cursor-not-allowed"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block mb-1">
-                    To (Recipient Email)
-                  </label>
-                  <Input
-                    value={emailRecipient}
-                    onChange={(e) => setEmailRecipient(e.target.value)}
-                    placeholder="billing@vendor.com"
-                    className="h-8 text-xs bg-background font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block mb-1">
-                    Invoice Context
-                  </label>
-                  <div className="flex items-center gap-2 pt-1 font-medium text-foreground">
-                    <Badge variant="outline" className="font-mono text-[11px]">
-                      #INV-{reviewingEmailInvoice.id}
-                    </Badge>
-                    <span className="truncate max-w-[90px]">{reviewingEmailInvoice.vendor_name}</span>
-                    <span className="font-bold text-emerald-600">
-                      {formatCurrency(reviewingEmailInvoice.amount)}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Exception Reasoning Context */}
-              <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2">
-                <AlertCircle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                <div>
-                  <span className="font-bold">Detected Payment Discrepancy: </span>
-                  <span>{reviewingEmailInvoice.resolution_notes || 'Unmatched ledger record requiring review.'}</span>
-                </div>
-              </div>
-
-              {/* Editable Draft Email Content in Textarea */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-foreground flex items-center gap-1.5">
-                    <Sparkles className="h-3.5 w-3.5 text-indigo-500" />
-                    Autonomous Email Draft (Editable by CFO)
-                  </label>
-                  <span className="text-[11px] text-muted-foreground">
-                    Editable email body
-                  </span>
-                </div>
-                <Textarea
-                  rows={11}
-                  value={emailDraftText}
-                  onChange={(e) => setEmailDraftText(e.target.value)}
-                  placeholder="Draft email content..."
-                  className="font-mono text-xs leading-relaxed resize-y bg-background"
-                />
-              </div>
-            </div>
-          )}
-
-          <DialogFooter className="border-t pt-3 flex items-center justify-end gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setReviewingEmailInvoice(null)}
-              disabled={sendingEmail}
-              className="text-xs"
-            >
-              Cancel
-            </Button>
-            <Button
-              size="sm"
-              onClick={handleSendEmail}
-              disabled={sendingEmail || !emailDraftText.trim()}
-              className="bg-indigo-600 hover:bg-indigo-700 text-white gap-1.5 text-xs font-semibold h-8"
-            >
-              {sendingEmail ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Dispatching...
-                </>
-              ) : (
-                <>
-                  <Send className="h-3.5 w-3.5" />
-                  Send Email
-                </>
-              )}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Resolution Confirmation Modal */}
-      {resolvingItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-card rounded-xl border border-border p-6 shadow-2xl space-y-4">
-            <div>
-              <h3 className="text-base font-bold text-foreground">
-                Confirm Human Review Resolution
-              </h3>
-              <p className="text-xs text-muted-foreground mt-1">
-                You are about to mark Invoice #{resolvingItem.invoice.id} ({resolvingItem.invoice.vendor_name}) for{' '}
-                <strong className="text-foreground">{formatCurrency(resolvingItem.invoice.amount)}</strong> as{' '}
-                <span
-                  className={`font-semibold uppercase ${
-                    resolvingItem.action === 'paid' ? 'text-emerald-600' : 'text-rose-600'
-                  }`}
-                >
-                  {resolvingItem.action}
-                </span>
-                .
-              </p>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-foreground">
-                CFO / Reviewer Audit Note:
-              </label>
-              <textarea
-                rows={3}
-                value={resolutionNote}
-                onChange={(e) => setResolutionNote(e.target.value)}
-                className="w-full rounded-lg border border-input bg-background p-2.5 text-xs text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-                placeholder="Enter audit rationale for this decision..."
-              />
-            </div>
-
-            <div className="flex items-center justify-end gap-2.5 pt-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setResolvingItem(null)}
-                disabled={processingId !== null}
-              >
-                Cancel
-              </Button>
-              <Button
-                size="sm"
-                onClick={confirmResolve}
-                disabled={processingId !== null}
-                className={
-                  resolvingItem.action === 'paid'
-                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                    : 'bg-rose-600 hover:bg-rose-700 text-white'
-                }
-              >
-                {processingId !== null && <Loader2 className="h-3 w-3 animate-spin mr-1" />}
-                Confirm {resolvingItem.action === 'paid' ? 'Approval' : 'Rejection'}
-              </Button>
-            </div>
+      {/* 6. Production System Telemetry Bar */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
+        <div className="p-3 rounded-xl border border-border/70 bg-card/60 flex items-center gap-2.5 text-xs">
+          <div className="p-2 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 shrink-0">
+            <Bot className="h-4 w-4" />
+          </div>
+          <div className="truncate">
+            <p className="font-semibold text-foreground truncate">Autonomous Agent</p>
+            <p className="text-[10px] text-emerald-600 font-medium flex items-center gap-1">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 inline-block" />
+              Online & Ready
+            </p>
           </div>
         </div>
-      )}
+
+        <div className="p-3 rounded-xl border border-border/70 bg-card/60 flex items-center gap-2.5 text-xs">
+          <div className="p-2 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-600 shrink-0">
+            <Database className="h-4 w-4" />
+          </div>
+          <div className="truncate">
+            <p className="font-semibold text-foreground truncate">PostgreSQL Ledger</p>
+            <p className="text-[10px] text-muted-foreground truncate">{stats?.total_invoices ?? 201} Records Synced</p>
+          </div>
+        </div>
+
+        <div className="p-3 rounded-xl border border-border/70 bg-card/60 flex items-center gap-2.5 text-xs">
+          <div className="p-2 rounded-lg bg-purple-50 dark:bg-purple-950/50 text-purple-600 shrink-0">
+            <Layers className="h-4 w-4" />
+          </div>
+          <div className="truncate">
+            <p className="font-semibold text-foreground truncate">Split Payment Scan</p>
+            <p className="text-[10px] text-muted-foreground truncate">Multi-Match Active</p>
+          </div>
+        </div>
+
+        <div className="p-3 rounded-xl border border-border/70 bg-card/60 flex items-center gap-2.5 text-xs">
+          <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 shrink-0">
+            <Mail className="h-4 w-4" />
+          </div>
+          <div className="truncate">
+            <p className="font-semibold text-foreground truncate">Vendor Dispatch</p>
+            <p className="text-[10px] text-muted-foreground truncate">
+              {emailConfig?.is_configured ? 'Gmail Connected' : 'Simulated Ready'}
+            </p>
+          </div>
+        </div>
+      </div>
     </div>
   )
 }

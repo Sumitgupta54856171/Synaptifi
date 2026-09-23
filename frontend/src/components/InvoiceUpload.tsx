@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import { uploadInvoiceFile, getTaskStatus } from '../services/api'
 import type { TaskStatusResponse } from '../types'
+import { toast } from 'sonner'
 
 interface InvoiceUploadProps {
   onUploadSuccess: () => void
@@ -57,7 +58,11 @@ export function InvoiceUpload({ onUploadSuccess }: InvoiceUploadProps) {
         // 80 seconds timeout reached
         if (pollingIntervalRef.current) clearInterval(pollingIntervalRef.current)
         setUploading(false)
-        setErrorMessage('Extraction timed out. The document may still be processing in the background.')
+        const msg = 'Extraction timed out. The document may still be processing in the background.'
+        setErrorMessage(msg)
+        toast.warning('Extraction Processing in Background', {
+          description: msg,
+        })
         return
       }
 
@@ -68,12 +73,19 @@ export function InvoiceUpload({ onUploadSuccess }: InvoiceUploadProps) {
         if (status.status === 'SUCCESS') {
           if (pollingIntervalRef.current) clearInterval(pollingIntervalRef.current)
           setUploading(false)
+          toast.success('Invoice Processed Successfully', {
+            description: status.message || 'Invoice details extracted and saved to database.',
+          })
           // Trigger parent invoice list refresh
           onUploadSuccess()
         } else if (status.status === 'FAILURE') {
           if (pollingIntervalRef.current) clearInterval(pollingIntervalRef.current)
           setUploading(false)
-          setErrorMessage(status.error || 'AI Extraction task failed.')
+          const errText = status.error || 'AI Extraction task failed.'
+          setErrorMessage(errText)
+          toast.error('AI Invoice Extraction Failed', {
+            description: errText,
+          })
         }
       } catch (err: unknown) {
         console.error('Polling error:', err)
@@ -99,17 +111,24 @@ export function InvoiceUpload({ onUploadSuccess }: InvoiceUploadProps) {
   const validateAndSetFile = (file: File) => {
     setErrorMessage(null)
     setTaskState(null)
-    const validExtensions = ['.pdf', '.png', '.jpg', '.jpeg']
+    const validExtensions = ['.pdf', '.png', '.jpg', '.jpeg', '.csv']
     const ext = '.' + file.name.split('.').pop()?.toLowerCase()
     if (!validExtensions.includes(ext)) {
-      setErrorMessage('Please select a valid PDF, PNG, or JPG invoice document.')
+      const err = 'Please select a valid PDF, CSV, PNG, or JPG invoice document.'
+      setErrorMessage(err)
+      toast.error('Unsupported File Type', { description: err })
       return
     }
     if (file.size > 15 * 1024 * 1024) {
-      setErrorMessage('File size exceeds 15MB limit.')
+      const err = 'File size exceeds 15MB limit.'
+      setErrorMessage(err)
+      toast.error('File Too Large', { description: err })
       return
     }
     setSelectedFile(file)
+    toast.info('File Selected', {
+      description: `${file.name} ready for asynchronous AI extraction.`,
+    })
   }
 
   const handleUploadAndExtract = async () => {
@@ -124,13 +143,18 @@ export function InvoiceUpload({ onUploadSuccess }: InvoiceUploadProps) {
       setTaskState({
         task_id: response.task_id,
         status: 'PENDING',
-        message: 'Invoice queued in RabbitMQ. Waiting for Celery worker...',
+        message: 'Document queued. Analyzing invoice structure and line items...',
+      })
+      toast.info('Invoice Queued', {
+        description: `"${selectedFile.name}" dispatched to extraction pipeline.`,
       })
       // Start polling status every 2 seconds
       startPolling(response.task_id)
     } catch (err: unknown) {
       setUploading(false)
-      setErrorMessage(err instanceof Error ? err.message : 'Upload failed.')
+      const errStr = err instanceof Error ? err.message : 'Upload failed.'
+      setErrorMessage(errStr)
+      toast.error('Invoice Upload Failed', { description: errStr })
     }
   }
 
@@ -153,15 +177,15 @@ export function InvoiceUpload({ onUploadSuccess }: InvoiceUploadProps) {
               <Sparkles className="h-4 w-4" />
             </div>
             <CardTitle className="text-base font-bold">
-              Asynchronous AI Invoice Vision Extraction
+              AI Invoice Document Extraction
             </CardTitle>
           </div>
           <Badge variant="outline" className="text-[10px] uppercase font-semibold text-indigo-700 dark:text-indigo-300 border-indigo-300">
-            Celery + RabbitMQ + PyMuPDF
+            Automated Ingestion
           </Badge>
         </div>
         <CardDescription className="text-xs">
-          Upload any PDF invoice or image receipt. The document is queued in RabbitMQ, parsed with PyMuPDF, and structured by GPT-4o Vision into PostgreSQL with status <code className="text-[11px] font-semibold text-primary">'pending'</code>.
+          Upload any PDF invoice or image receipt. The document is automatically analyzed, line items and metadata are extracted, and invoices are registered for reconciliation.
         </CardDescription>
       </CardHeader>
 
@@ -188,7 +212,7 @@ export function InvoiceUpload({ onUploadSuccess }: InvoiceUploadProps) {
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".pdf,.png,.jpg,.jpeg"
+                accept=".pdf,.png,.jpg,.jpeg,.csv,text/csv"
                 onChange={handleFileChange}
                 className="hidden"
               />
@@ -227,7 +251,7 @@ export function InvoiceUpload({ onUploadSuccess }: InvoiceUploadProps) {
                       Click to upload invoice or drag and drop
                     </p>
                     <p className="text-[11px] text-muted-foreground">
-                      Supports PDF, PNG, JPG (up to 15MB)
+                      Supports PDF, CSV, PNG, JPG (up to 15MB)
                     </p>
                   </div>
                 </div>
@@ -257,15 +281,15 @@ export function InvoiceUpload({ onUploadSuccess }: InvoiceUploadProps) {
             </div>
             <div>
               <p className="text-sm font-bold text-foreground">
-                Asynchronous Extraction in Progress
+                Document Extraction in Progress
               </p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                {taskState?.message || 'Queued in RabbitMQ and executing in Celery worker...'}
+                {taskState?.message || 'Processing and extracting invoice details...'}
               </p>
             </div>
             <div className="flex items-center justify-center gap-2">
               <Badge variant="outline" className="font-mono text-[10px] text-muted-foreground">
-                Task ID: {activeTaskId}
+                Process ID: {activeTaskId}
               </Badge>
               <Badge className="bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-300 text-[10px] animate-pulse">
                 {taskState?.status || 'PENDING'}
@@ -292,12 +316,12 @@ export function InvoiceUpload({ onUploadSuccess }: InvoiceUploadProps) {
                 <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
                 <div>
                   <h4 className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
-                    AI Vision Extraction Complete!
+                    Invoice Extraction Complete
                   </h4>
                   <p className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80">
                     {(taskState.result.total_extracted && taskState.result.total_extracted > 1) || (taskState.result.invoices && taskState.result.invoices.length > 1)
-                      ? `Detected and saved ${taskState.result.total_extracted || taskState.result.invoices?.length} invoices across all document pages into PostgreSQL with status='pending'.`
-                      : "Invoice saved to PostgreSQL with status='pending'. Ready for reconciliation."}
+                      ? `Detected and registered ${taskState.result.total_extracted || taskState.result.invoices?.length} invoices across all document pages into the reconciliation ledger.`
+                      : "Invoice successfully registered in the reconciliation ledger. Ready for matching."}
                   </p>
                 </div>
               </div>

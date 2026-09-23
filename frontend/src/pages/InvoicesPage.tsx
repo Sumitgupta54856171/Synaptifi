@@ -17,6 +17,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
+import { toast } from '@/components/ui/sonner'
 import {
   PlusCircle,
   FileText,
@@ -27,7 +28,16 @@ import {
   Search,
   Loader2,
   Filter,
+  ExternalLink,
 } from 'lucide-react'
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogFooter,
+  DialogTitle,
+  DialogDescription,
+} from '@/components/ui/dialog'
 import { fetchInvoices, createInvoice } from '../services/api'
 import type { Invoice, InvoiceStatusType } from '../types'
 import { InvoiceUpload } from '../components/InvoiceUpload'
@@ -36,6 +46,7 @@ import { useLazyLoad } from '../hooks/useLazyLoad'
 export function InvoicesPage() {
   const [invoices, setInvoices] = useState<Invoice[]>([])
   const [loading, setLoading] = useState(true)
+  const [viewingInvoiceDetail, setViewingInvoiceDetail] = useState<Invoice | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [statusFilter, setStatusFilter] = useState<string>('all')
   const [searchTerm, setSearchTerm] = useState('')
@@ -54,6 +65,10 @@ export function InvoicesPage() {
       setInvoices(data)
     } catch (err: unknown) {
       console.error('Failed to load invoices:', err)
+      const msg = err instanceof Error ? err.message : 'Could not fetch invoices'
+      toast.error('Invoice Sync Error', {
+        description: msg,
+      })
     } finally {
       setLoading(false)
     }
@@ -69,16 +84,22 @@ export function InvoicesPage() {
     setFormSuccess(null)
 
     if (!vendorName.trim()) {
-      setFormError('Please enter a vendor name.')
+      const err = 'Please enter a vendor name.'
+      setFormError(err)
+      toast.error(err)
       return
     }
     const numAmount = parseFloat(amount)
     if (isNaN(numAmount) || numAmount <= 0) {
-      setFormError('Please enter a valid invoice amount greater than $0.00.')
+      const err = 'Please enter a valid invoice amount greater than $0.00.'
+      setFormError(err)
+      toast.error(err)
       return
     }
     if (!dueDate) {
-      setFormError('Please select a due date.')
+      const err = 'Please select a due date.'
+      setFormError(err)
+      toast.error(err)
       return
     }
 
@@ -90,13 +111,21 @@ export function InvoicesPage() {
         due_date: dueDate,
       })
 
-      setFormSuccess(`Successfully created Invoice #${newInvoice.id} for ${newInvoice.vendor_name}!`)
+      const successMsg = `Successfully created Invoice #${newInvoice.id} for ${newInvoice.vendor_name} ($${newInvoice.amount.toFixed(2)})!`
+      setFormSuccess(successMsg)
+      toast.success('Invoice Created', {
+        description: successMsg,
+      })
       setVendorName('')
       setAmount('')
       setDueDate('')
       await loadInvoices()
     } catch (err: unknown) {
-      setFormError(err instanceof Error ? err.message : 'Failed to create invoice.')
+      const errMsg = err instanceof Error ? err.message : 'Failed to create invoice.'
+      setFormError(errMsg)
+      toast.error('Creation Failed', {
+        description: errMsg,
+      })
     } finally {
       setSubmitting(false)
     }
@@ -159,6 +188,7 @@ export function InvoicesPage() {
     return invoices.filter(
       (inv) =>
         inv.vendor_name.toLowerCase().includes(term) ||
+        (inv.invoice_number && inv.invoice_number.toLowerCase().includes(term)) ||
         String(inv.id).includes(term) ||
         (inv.resolution_notes && inv.resolution_notes.toLowerCase().includes(term))
     )
@@ -172,7 +202,13 @@ export function InvoicesPage() {
     sentinelRef: invoicesSentinelRef,
     visibleCount: visibleInvoicesCount,
     totalCount: totalInvoicesCount,
-  } = useLazyLoad(filteredInvoices, { batchSize: 15, stepSize: 10 })
+    loadMore: loadMoreInvoices,
+    loadAll: loadAllInvoices,
+  } = useLazyLoad(filteredInvoices, {
+    batchSize: 15,
+    stepSize: 10,
+    resetKey: `${statusFilter}-${searchTerm}`,
+  })
 
   return (
     <div className="space-y-8">
@@ -286,7 +322,7 @@ export function InvoicesPage() {
               </Badge>
             </div>
             <CardDescription className="text-xs mt-0.5">
-              Live ledger records fetched from <code className="text-[11px] bg-muted px-1 py-0.5 rounded">GET /api/invoices/</code>
+              Comprehensive invoice register with payment reconciliation statuses and audit details.
             </CardDescription>
           </div>
 
@@ -302,13 +338,13 @@ export function InvoicesPage() {
               />
             </div>
 
-            <div className="flex items-center gap-1 bg-muted/60 p-0.5 rounded-lg border border-border">
-              <Filter className="h-3 w-3 text-muted-foreground ml-1.5" />
+            <div className="flex items-center gap-1 bg-muted/60 p-0.5 rounded-lg border border-border overflow-x-auto max-w-full">
+              <Filter className="h-3 w-3 text-muted-foreground ml-1.5 shrink-0" />
               {['all', 'pending', 'paid', 'exception_human_review', 'rejected'].map((st) => (
                 <button
                   key={st}
                   onClick={() => setStatusFilter(st)}
-                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition ${
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition shrink-0 ${
                     statusFilter === st
                       ? 'bg-background text-foreground shadow-xs'
                       : 'text-muted-foreground hover:text-foreground'
@@ -341,55 +377,76 @@ export function InvoicesPage() {
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <Table>
+              <Table className="w-full table-fixed min-w-[850px]">
                 <TableHeader>
                   <TableRow className="bg-muted/40 hover:bg-muted/40">
-                    <TableHead className="w-16">ID</TableHead>
-                    <TableHead>Vendor Name</TableHead>
-                    <TableHead>Amount</TableHead>
-                    <TableHead>Due Date</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Matched Ledger</TableHead>
-                    <TableHead className="min-w-[240px]">Audit / AI Notes</TableHead>
+                    <TableHead className="w-[12%]">ID</TableHead>
+                    <TableHead className="w-[18%]">Vendor Name</TableHead>
+                    <TableHead className="w-[12%]">Amount</TableHead>
+                    <TableHead className="w-[11%]">Due Date</TableHead>
+                    <TableHead className="w-[11%]">Status</TableHead>
+                    <TableHead className="w-[12%]">Matched Ledger</TableHead>
+                    <TableHead className="w-[24%]">Audit / AI Notes</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {visibleInvoices.map((inv) => (
-                    <TableRow key={inv.id} className="hover:bg-muted/30">
-                      <TableCell className="font-mono text-xs font-semibold">
-                        #{String(inv.id).padStart(3, '0')}
-                      </TableCell>
-                      <TableCell className="font-medium text-foreground">
-                        {inv.vendor_name}
-                      </TableCell>
-                      <TableCell className="font-semibold text-foreground">
-                        {formatCurrency(inv.amount)}
-                      </TableCell>
-                      <TableCell className="text-xs text-muted-foreground">
-                        {formatDate(inv.due_date)}
-                      </TableCell>
-                      <TableCell>{getStatusBadge(inv.status)}</TableCell>
-                      <TableCell className="text-xs font-mono">
-                        {inv.matched_ledger_id ? (
-                          <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                            #LEDGER-{String(inv.matched_ledger_id).padStart(3, '0')}
-                          </span>
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </TableCell>
-                      <TableCell className="text-xs text-muted-foreground max-w-sm truncate">
-                        {inv.resolution_notes || '—'}
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                  {visibleInvoices.map((inv) => {
+                    const noteText = inv.resolution_notes || inv.reasoning || ''
+
+                    return (
+                      <TableRow key={inv.id} className="hover:bg-muted/30">
+                        <TableCell className="font-mono text-xs font-semibold truncate" title={inv.invoice_number || ('INV-' + String(inv.id).padStart(4, '0'))}>
+                          {inv.invoice_number || ('INV-' + String(inv.id).padStart(4, '0'))}
+                        </TableCell>
+                        <TableCell className="font-medium text-foreground truncate" title={inv.vendor_name}>
+                          {inv.vendor_name}
+                        </TableCell>
+                        <TableCell className="font-semibold text-foreground whitespace-nowrap">
+                          {formatCurrency(inv.amount)}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
+                          {formatDate(inv.due_date)}
+                        </TableCell>
+                        <TableCell>{getStatusBadge(inv.status)}</TableCell>
+                        <TableCell className="text-xs font-mono whitespace-nowrap">
+                          {inv.matched_ledger_id ? (
+                            <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                              TXN-{String(inv.matched_ledger_id).padStart(4, '0')}
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="overflow-hidden">
+                          <div className="flex flex-col gap-0.5 max-w-full">
+                            <span
+                              className="text-xs text-muted-foreground truncate leading-tight font-medium"
+                              title={noteText || '—'}
+                            >
+                              {noteText || '—'}
+                            </span>
+                            {noteText && (
+                              <button
+                                type="button"
+                                onClick={() => setViewingInvoiceDetail(inv)}
+                                className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 hover:underline transition-colors self-start"
+                              >
+                                <ExternalLink className="h-2.5 w-2.5" />
+                                <span>View Full Detail</span>
+                              </button>
+                            )}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
                 </TableBody>
               </Table>
 
               {/* Lazy Loading Sentinel Bar */}
               <div
                 ref={invoicesSentinelRef}
-                className="p-3 border-t border-border flex items-center justify-between text-xs text-muted-foreground bg-muted/20"
+                className="p-3 border-t border-border flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-muted-foreground bg-muted/20"
               >
                 <div className="flex items-center gap-2">
                   {loadingMoreInvoices && <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />}
@@ -399,9 +456,38 @@ export function InvoicesPage() {
                   </span>
                 </div>
                 {hasMoreInvoices ? (
-                  <span className="text-[11px] text-muted-foreground">Scroll down to load more</span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-muted-foreground hidden md:inline">
+                      Auto-loading on scroll
+                    </span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={loadingMoreInvoices}
+                      onClick={loadMoreInvoices}
+                      className="h-7 text-xs px-2.5"
+                    >
+                      {loadingMoreInvoices ? (
+                        <>
+                          <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                          Loading...
+                        </>
+                      ) : (
+                        'Load More (+10)'
+                      )}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={loadAllInvoices}
+                      className="h-7 text-xs px-2.5 text-primary hover:text-primary hover:bg-primary/10"
+                    >
+                      Show All ({totalInvoicesCount})
+                    </Button>
+                  </div>
                 ) : totalInvoicesCount > 0 ? (
-                  <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                  <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
                     All invoices loaded
                   </span>
                 ) : null}
@@ -410,6 +496,75 @@ export function InvoicesPage() {
           )}
         </CardContent>
       </Card>
+
+      {/* Invoice Detail & Audit Remarks Modal */}
+      {viewingInvoiceDetail && (
+        <Dialog open={true} onOpenChange={() => setViewingInvoiceDetail(null)}>
+          <DialogContent className="max-w-xl max-h-[85vh] overflow-y-auto">
+            <DialogHeader>
+              <div className="flex items-center gap-2">
+                <span className="p-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400">
+                  <FileText className="h-4 w-4" />
+                </span>
+                <DialogTitle className="text-base font-bold">
+                  Invoice & Reconciliation Details
+                </DialogTitle>
+              </div>
+              <DialogDescription className="text-xs text-muted-foreground">
+                Audit trail, resolution notes, and vendor billing status for Invoice #{viewingInvoiceDetail.invoice_number || viewingInvoiceDetail.id}.
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="space-y-4 py-2 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3 bg-muted/40 rounded-xl border border-border/80">
+                <div>
+                  <span className="text-muted-foreground">Invoice #:</span>
+                  <p className="font-mono font-semibold text-foreground">
+                    {viewingInvoiceDetail.invoice_number || ('INV-' + String(viewingInvoiceDetail.id).padStart(4, '0'))}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-muted-foreground">Vendor:</span>
+                  <p className="font-semibold text-foreground truncate">{viewingInvoiceDetail.vendor_name}</p>
+                </div>
+                <div>
+                  <span className="text-muted-foreground">Amount:</span>
+                  <p className="font-semibold text-foreground">{formatCurrency(viewingInvoiceDetail.amount)}</p>
+                </div>
+                <div>
+                  <span className="text-muted-foreground">Due Date:</span>
+                  <p className="font-mono text-foreground">{formatDate(viewingInvoiceDetail.due_date)}</p>
+                </div>
+              </div>
+
+              {viewingInvoiceDetail.matched_ledger_id && (
+                <div className="p-2.5 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 flex items-center justify-between">
+                  <span className="font-medium">Matched Bank Ledger Record:</span>
+                  <span className="font-mono font-bold">#TXN-{String(viewingInvoiceDetail.matched_ledger_id).padStart(4, '0')}</span>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <span className="font-semibold text-foreground">AI Reasoning & Resolution Notes:</span>
+                <div className="p-3 bg-muted/60 border border-border/80 rounded-xl text-foreground font-sans text-xs leading-relaxed whitespace-pre-wrap">
+                  {viewingInvoiceDetail.resolution_notes || viewingInvoiceDetail.reasoning || 'No specific audit remarks recorded.'}
+                </div>
+              </div>
+            </div>
+
+            <DialogFooter>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setViewingInvoiceDetail(null)}
+                className="text-xs h-8"
+              >
+                Close View
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   )
 }

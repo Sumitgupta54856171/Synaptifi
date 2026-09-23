@@ -1,77 +1,135 @@
-"""Clerk JWT Authentication and Token Verification for AutoCFO Backend.
+"""Authentication and Token Verification for AutoCFO Backend.
 
-Verifies RS256 JWT tokens issued by Clerk Authentication.
-Provides FastAPI dependency `verify_clerk_token` to secure endpoints.
-Includes graceful development fallback for local testing and hackathon demo environments.
+Provides:
+- PBKDF2-HMAC-SHA256 password hashing and verification
+- HS256 JWT access token issuance and verification
+- FastAPI dependency `get_current_user` and backward-compatible alias `verify_clerk_token`
+- Graceful demo fallback for unauthenticated development testing
 """
 
+import hashlib
 import logging
 import os
+import secrets
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
+
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import jwt
-from jwt import PyJWKClient
 
 logger = logging.getLogger("autocfo.auth")
 
-# Check if cryptography library is installed for RS256 verification
-try:
-    import cryptography  # noqa: F401
-    HAS_CRYPTOGRAPHY = True
-except ImportError:
-    HAS_CRYPTOGRAPHY = False
-    logger.warning("Package 'cryptography' not found. RS256 signature verification will operate in unverified dev mode.")
-
-# Security scheme
+# Security bearer scheme
 security = HTTPBearer(auto_error=False)
 
-# Clerk Configuration
-CLERK_ISSUER = os.getenv("CLERK_ISSUER", "")
-CLERK_JWKS_URL = os.getenv(
-    "CLERK_JWKS_URL",
-    f"{CLERK_ISSUER.rstrip('/')}/.well-known/jwks.json" if CLERK_ISSUER else "",
+# JWT Configuration
+JWT_SECRET = os.getenv(
+    "JWT_SECRET",
+    "autocfo-enterprise-cfo-super-secure-production-jwt-token-key-2026-v1",
 )
-CLERK_SECRET_KEY = os.getenv("CLERK_SECRET_KEY", "")
-# Toggle verification strictness (defaults to True in production, False in local dev)
+JWT_ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_DAYS = int(os.getenv("ACCESS_TOKEN_EXPIRE_DAYS", "7"))
+
+# Toggle verification strictness
 AUTH_STRICT_MODE = os.getenv("AUTH_STRICT_MODE", "false").lower() in ("true", "1")
 
-# JWK Client Cache
-_jwks_client: Optional[PyJWKClient] = None
+
+def hash_password(password: str) -> str:
+    """Hash a password using PBKDF2-HMAC-SHA256 with a unique random salt."""
+    salt = secrets.token_hex(16)
+    key = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        salt.encode("utf-8"),
+        100000,
+    )
+    return f"{salt}${key.hex()}"
 
 
-def get_jwks_client() -> Optional[PyJWKClient]:
-    """Retrieve or initialize the PyJWKClient for fetching Clerk public keys."""
-    global _jwks_client
-    if _jwks_client is None and CLERK_JWKS_URL and HAS_CRYPTOGRAPHY:
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    """Verify a plain password against its PBKDF2-HMAC-SHA256 hash."""
+    try:
+        salt, key = hashed_password.split("$", 1)
+        test_key = hashlib.pbkdf2_hmac(
+            "sha256",
+            plain_password.encode("utf-8"),
+            salt.encode("utf-8"),
+            100000,
+        )
+        return secrets.compare_digest(test_key.hex(), key)
+    except Exception as exc:
+        logger.warning("Password verification failure: %s", exc)
+        return False
+
+
+def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
+    """Create a signed JWT access token containing user claims."""
+    to_encode = data.copy()
+    if expires_delta:
+        expire = datetime.now(timezone.utc) + expires_delta
+    else:
+        expire = datetime.now(timezone.utc) + timedelta(days=ACCESS_TOKEN_EXPIRE_DAYS)
+
+    to_encode.update({
+        "exp": expire,
+        "iat": datetime.now(timezone.utc),
+    })
+    return jwt.encode(to_encode, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+
+def decode_access_token(token: str) -> Optional[Dict[str, Any]]:
+    """Decode and validate a JWT access token."""
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        return payload
+    except jwt.PyJWTError as exc:
+        logger.warning("JWT decode error: %s", exc)
+        return None
+
+
+def get_user_id(current_user: Optional[Dict[str, Any]]) -> int:
+    """Extract integer user_id safely from claims dict, defaulting to 1."""
+    if not current_user:
+        return 1
+    uid = current_user.get("user_id") or current_user.get("id")
+    if uid is not None:
         try:
-            _jwks_client = PyJWKClient(CLERK_JWKS_URL)
-        except Exception as e:
-            logger.warning("Failed to initialize Clerk PyJWKClient: %s", e)
-    return _jwks_client
+            return int(uid)
+        except (ValueError, TypeError):
+            pass
+    sub = current_user.get("sub")
+    if sub is not None and str(sub).isdigit():
+        return int(sub)
+    return 1
 
 
-async def verify_clerk_token(
+async def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
 ) -> Dict[str, Any]:
-    """Verify incoming Clerk JWT Bearer Token and return user claims.
+    """Verify incoming JWT Bearer Token and return user claims.
 
     Args:
         credentials: The Bearer token extracted from the Authorization header.
 
     Returns:
-        Dict representing decoded Clerk user claims (e.g. sub, email, etc.).
+        Dict representing decoded user claims (e.g. sub, email, full_name, country, role, user_id, id).
 
     Raises:
         HTTPException: 401 Unauthorized if token is invalid or missing in strict mode.
     """
-    # 1. In dev/demo mode without strict authentication configured
-    if not credentials:
+    # 1. If credentials missing:
+    if not credentials or not credentials.credentials:
         if not AUTH_STRICT_MODE:
             return {
-                "sub": "user_demo_cfo_001",
-                "email": "cfo@autocfo.enterprise",
+                "sub": "1",
+                "id": 1,
+                "user_id": 1,
+                "email": "cfo@synaptifi.com",
+                "full_name": "Chief Financial Officer",
+                "country": "United States",
                 "role": "cfo_admin",
+                "auth_provider": "local",
                 "is_demo_session": True,
             }
         raise HTTPException(
@@ -82,43 +140,43 @@ async def verify_clerk_token(
 
     token = credentials.credentials
 
-    # 2. If cryptography is installed and JWKS is configured, verify RS256 cryptographic signature
-    if HAS_CRYPTOGRAPHY and CLERK_JWKS_URL:
-        jwks_client = get_jwks_client()
-        if jwks_client:
-            try:
-                signing_key = jwks_client.get_signing_key_from_jwt(token)
-                payload = jwt.decode(
-                    token,
-                    signing_key.key,
-                    algorithms=["RS256"],
-                    issuer=CLERK_ISSUER if CLERK_ISSUER else None,
-                    options={"verify_aud": False},
-                )
-                return payload
-            except jwt.PyJWTError as exc:
-                logger.warning("Clerk JWKS signature verification warning: %s", exc)
-                if AUTH_STRICT_MODE:
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail=f"Invalid authentication token: {str(exc)}",
-                        headers={"WWW-Authenticate": "Bearer"},
-                    )
-
-    # 3. Decode payload (without signature requirement if JWKS not set or in dev mode)
-    try:
-        unverified_payload = jwt.decode(token, options={"verify_signature": False})
-        return unverified_payload
-    except Exception as e:
-        logger.warning("Could not decode JWT payload: %s", e)
+    # 2. Decode and verify JWT
+    payload = decode_access_token(token)
+    if payload is None:
         if AUTH_STRICT_MODE:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Malformed Authorization token",
+                detail="Invalid or expired access token",
                 headers={"WWW-Authenticate": "Bearer"},
             )
         return {
-            "sub": "user_dev_fallback",
-            "email": "dev@autocfo.local",
+            "sub": "1",
+            "id": 1,
+            "user_id": 1,
+            "email": "cfo@synaptifi.com",
+            "full_name": "Chief Financial Officer",
+            "country": "United States",
+            "role": "cfo_admin",
+            "auth_provider": "local",
             "is_demo_session": True,
         }
+
+    # Ensure user_id and id integer fields are populated
+    uid = payload.get("user_id") or payload.get("id")
+    if uid is not None:
+        try:
+            uid_int = int(uid)
+            payload["id"] = uid_int
+            payload["user_id"] = uid_int
+        except (ValueError, TypeError):
+            pass
+    elif "sub" in payload and str(payload["sub"]).isdigit():
+        uid_int = int(payload["sub"])
+        payload["id"] = uid_int
+        payload["user_id"] = uid_int
+
+    return payload
+
+
+# Backward-compatible alias for existing endpoints
+verify_clerk_token = get_current_user

@@ -1,4 +1,4 @@
-"""Autonomous LangGraph ReAct AI Agent for AutoCFO Invoice Reconciliation.
+"""Autonomous LangGraph ReAct AI Agent for SynaptiFi Invoice Reconciliation.
 
 Architecture:
 - Pattern: ReAct (Reasoning + Acting) Agent using LangGraph & ChatOpenAI (Fireworks AI).
@@ -13,11 +13,12 @@ Architecture:
   unmatched transactions as exceptions for human review.
 """
 
+import contextvars
 import json
 import logging
 import os
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 from dotenv import load_dotenv
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
@@ -26,10 +27,18 @@ from sqlalchemy import func, select
 
 from database import AsyncSessionLocal
 from models import BankLedger, Invoice, InvoiceStatus
+from shortfall_evaluator import evaluate_shortfall_5_layers, ShortfallEvaluationResult
 
 load_dotenv()
 
 logger = logging.getLogger("autocfo.agent")
+
+# Execution Context Variables for Tenancy, Anti-Duplicate Tracking & User Instructions
+_current_agent_user_id: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("_current_agent_user_id", default=None)
+_consumed_ledger_ids: contextvars.ContextVar[Set[int]] = contextvars.ContextVar("_consumed_ledger_ids", default=set())
+_current_special_instructions: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("_current_special_instructions", default=None)
+_current_expected_fee_pct: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar("_current_expected_fee_pct", default=None)
+_current_max_fee_amount: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar("_current_max_fee_amount", default=None)
 
 
 # ---------------------------------------------------------------------------
@@ -58,25 +67,30 @@ def get_react_llm() -> Optional[ChatOpenAI]:
 @tool
 async def get_pending_invoices() -> str:
     """Returns a JSON string containing all pending invoices awaiting reconciliation."""
+    uid = _current_agent_user_id.get()
     async with AsyncSessionLocal() as session:
         query = (
             select(Invoice)
             .where(Invoice.status == InvoiceStatus.PENDING.value)
             .order_by(Invoice.id.asc())
         )
+        if uid is not None:
+            query = query.where(Invoice.user_id == uid)
+
         res = await session.execute(query)
         invoices = res.scalars().all()
 
         data = [
             {
                 "id": inv.id,
+                "invoice_number": inv.invoice_number,
                 "vendor_name": inv.vendor_name,
                 "amount": round(float(inv.amount), 2),
                 "due_date": str(inv.due_date),
             }
             for inv in invoices
         ]
-        logger.info("🛠️ [Tool: get_pending_invoices] Retrieved %d pending invoice(s).", len(data))
+        logger.info("🛠️ [Tool: get_pending_invoices] Retrieved %d pending invoice(s) for user %s.", len(data), uid)
         return json.dumps(data)
 
 
@@ -86,15 +100,29 @@ async def search_ledger(vendor_keyword: str = "", approximate_amount: float = 0.
 
     Args:
         vendor_keyword: Substring or acronym to search in transaction description memo.
-        approximate_amount: Expected invoice amount. The search looks within +/- $50
+        approximate_amount: Expected invoice amount. The search looks within +/- $100
                             to detect potential bank wire transfer fees or deductions.
     Returns:
         JSON string of matching unmatched bank transactions.
     """
+    uid = _current_agent_user_id.get()
+    consumed = _consumed_ledger_ids.get()
+
     async with AsyncSessionLocal() as session:
-        query = select(BankLedger).where(BankLedger.is_matched.is_(False)).order_by(BankLedger.id.asc())
+        query = (
+            select(BankLedger)
+            .where(
+                BankLedger.is_matched.is_(False),
+                BankLedger.matched_invoice_id.is_(None),
+            )
+            .order_by(BankLedger.id.asc())
+        )
+        if uid is not None:
+            query = query.where(BankLedger.user_id == uid)
+
         res = await session.execute(query)
-        all_unmatched = list(res.scalars().all())
+        # Strictly exclude any ledger consumed in this session
+        all_unmatched = [l for l in res.scalars().all() if l.id not in consumed]
 
         matched_entries = []
         kw = vendor_keyword.strip().lower() if vendor_keyword else ""
@@ -105,11 +133,12 @@ async def search_ledger(vendor_keyword: str = "", approximate_amount: float = 0.
             vendor_match = bool(
                 kw and (kw in desc_lower or any(part in desc_lower for part in re.split(r"[\s\-_]+", kw) if len(part) >= 2))
             )
-            amt_match = bool(amt > 0 and abs(round(ledger.received_amount, 2) - amt) <= 50.01)
+            amt_match = bool(amt > 0 and abs(round(ledger.received_amount, 2) - amt) <= 100.01)
 
             if vendor_match or amt_match or (not kw and amt == 0.0):
                 matched_entries.append({
                     "id": ledger.id,
+                    "reference_id": ledger.reference_id,
                     "transaction_date": str(ledger.transaction_date),
                     "received_amount": round(float(ledger.received_amount), 2),
                     "description": ledger.description,
@@ -120,6 +149,7 @@ async def search_ledger(vendor_keyword: str = "", approximate_amount: float = 0.
             matched_entries = [
                 {
                     "id": ledger.id,
+                    "reference_id": ledger.reference_id,
                     "transaction_date": str(ledger.transaction_date),
                     "received_amount": round(float(ledger.received_amount), 2),
                     "description": ledger.description,
@@ -128,9 +158,10 @@ async def search_ledger(vendor_keyword: str = "", approximate_amount: float = 0.
             ]
 
         logger.info(
-            "🛠️ [Tool: search_ledger] kw='%s', amt=%.2f -> returned %d record(s).",
+            "🛠️ [Tool: search_ledger] kw='%s', amt=%.2f, consumed=%s -> returned %d record(s).",
             vendor_keyword,
             approximate_amount,
+            consumed,
             len(matched_entries),
         )
         return json.dumps(matched_entries)
@@ -188,7 +219,7 @@ async def generate_vendor_exception_email(
     due_str = due_date or "Immediate"
     inv_tag = f"#{invoice_id}" if invoice_id else ""
 
-    prompt = f"""You are the Autonomous CFO Agent for AutoCFO. Write a professional, polite, and clean plain-text email to the vendor regarding an invoice payment discrepancy.
+    prompt = f"""You are the Autonomous CFO Agent for SynaptiFi. Write a professional, polite, and clean plain-text email to the vendor regarding an invoice payment discrepancy.
 
 Invoice Information:
 - Vendor Name: {vendor_name}
@@ -206,7 +237,7 @@ Subject: Payment Discrepancy Notice - Invoice {inv_tag} [{vendor_name}]
 4. Cordially address the Accounts Receivable / Billing Department.
 5. Reference the invoiced amount ({inv_str}), the amount identified in our ledger ({rec_str}), and explain the discrepancy reason ({reasoning}).
 6. Request remittance advice, updated ledger statement, or payment verification.
-7. Conclude with a professional sign-off from 'AutoCFO Autonomous Finance Team'.
+7. Conclude with a professional sign-off from 'SynaptiFi Autonomous Finance Team'.
 """
 
     llm = get_react_llm()
@@ -233,7 +264,7 @@ Subject: Payment Discrepancy Notice - Invoice {inv_tag} [{vendor_name}]
 
 Dear {vendor_name} Accounts Receivable Team,
 
-I hope this message finds you well. I am writing on behalf of the AutoCFO Finance Team regarding Invoice {inv_tag} due on {due_str}.
+I hope this message finds you well. I am writing on behalf of the SynaptiFi Finance Team regarding Invoice {inv_tag} due on {due_str}.
 
 During our autonomous financial reconciliation process, our system identified an unresolved payment discrepancy:
   - Invoiced Amount: {inv_str}
@@ -248,8 +279,8 @@ Thank you for your prompt assistance.
 
 Sincerely,
 
-AutoCFO Autonomous Finance Team
-accounts@autocfo.com
+SynaptiFi Autonomous Finance Team
+accounts@synaptifi.com
 """
 
 
@@ -262,51 +293,134 @@ async def update_status(
 ) -> str:
     """Update the status of an invoice in the database along with the AI reasoning.
 
-    When status is 'exception_human_review', triggers a new LLM call to draft a polite,
-    professional email to the vendor explaining the discrepancy and persists it to
-    the invoice's `draft_email_content` field.
+    When status is 'paid': Validates against 5-layer shortfall protocol and strictly prevents
+    duplicate transaction reuse (every transaction can only be matched ONCE).
+    When status is 'exception_human_review': Records detailed reasoning and flags for review.
     """
     clean_status = status.strip().lower()
     if clean_status not in (InvoiceStatus.PAID.value, InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value):
         clean_status = InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value
+
+    uid = _current_agent_user_id.get()
+    consumed = _consumed_ledger_ids.get()
+    spec_inst = _current_special_instructions.get()
+    fee_pct = _current_expected_fee_pct.get()
+    max_fee = _current_max_fee_amount.get()
 
     async with AsyncSessionLocal() as session:
         invoice = await session.get(Invoice, invoice_id)
         if not invoice:
             return f"Error: Invoice #{invoice_id} not found in database."
 
-        invoice.status = clean_status
-        invoice.reasoning = reasoning.strip()
-        invoice.resolution_notes = reasoning.strip()
+        if uid is not None and invoice.user_id is not None and invoice.user_id != uid:
+            return f"Error: Invoice #{invoice_id} does not belong to authorized user #{uid}."
 
-        if clean_status == InvoiceStatus.PAID.value and matched_ledger_id:
+        final_reasoning = reasoning.strip()
+
+        if clean_status == InvoiceStatus.PAID.value:
+            if not matched_ledger_id:
+                return (
+                    f"REJECTION ERROR: Cannot update Invoice #{invoice_id} to 'paid' without matched_ledger_id. "
+                    "If no distinct unmatched bank deposit exists, update status to 'exception_human_review'."
+                )
+
+            # 1. Anti-Duplicate Protection: Check session-consumed ledger IDs
+            if matched_ledger_id in consumed:
+                return (
+                    f"REJECTION ERROR - DUPLICATE MATCH DETECTED: Bank Ledger #{matched_ledger_id} has ALREADY been "
+                    f"matched and consumed by another invoice in this run! Transaction reuse is strictly forbidden. "
+                    f"A single transaction cannot be applied to multiple invoices. "
+                    f"You MUST update Invoice #{invoice_id} to status='exception_human_review' with reasoning: "
+                    f"'Duplicate match exception: Bank Ledger #{matched_ledger_id} is already allocated. Missing separate payment transaction.'"
+                )
+
             ledger = await session.get(BankLedger, matched_ledger_id)
-            if ledger:
-                ledger.is_matched = True
-                ledger.matched_invoice_id = invoice.id
-                invoice.matched_ledger_id = ledger.id
+            if not ledger:
+                return f"Error: Bank Ledger #{matched_ledger_id} not found."
+
+            if uid is not None and ledger.user_id is not None and ledger.user_id != uid:
+                return f"Error: Bank Ledger #{matched_ledger_id} does not belong to user #{uid}."
+
+            # 2. Anti-Duplicate Protection: Check database-level is_matched and matched_invoice_id
+            if ledger.is_matched and ledger.matched_invoice_id and ledger.matched_invoice_id != invoice.id:
+                return (
+                    f"REJECTION ERROR - TRANSACTION ALREADY RECONCILED: Bank Ledger #{matched_ledger_id} is ALREADY matched "
+                    f"to Invoice #{ledger.matched_invoice_id}! SynaptiFi accounting rules prohibit duplicate matching. "
+                    f"You CANNOT match it to Invoice #{invoice_id}. Update Invoice #{invoice_id} to status='exception_human_review'."
+                )
+
+            # 3. Anti-Duplicate Protection: Check if any other invoice links to this matched_ledger_id
+            conflict_stmt = select(Invoice).where(
+                Invoice.matched_ledger_id == matched_ledger_id,
+                Invoice.id != invoice.id,
+                Invoice.status == InvoiceStatus.PAID.value,
+            )
+            res_conflict = await session.execute(conflict_stmt)
+            conflict_inv = res_conflict.scalar_one_or_none()
+            if conflict_inv:
+                return (
+                    f"REJECTION ERROR: Bank Ledger #{matched_ledger_id} is ALREADY linked to Invoice #{conflict_inv.id} "
+                    f"({conflict_inv.invoice_number or conflict_inv.vendor_name}). "
+                    f"Duplicate matching is prohibited. Update Invoice #{invoice_id} to status='exception_human_review'."
+                )
+
+            # 4. 5-Layer Shortfall Protocol Evaluation
+            shortfall_eval = await evaluate_shortfall_5_layers(
+                session=session,
+                invoice=invoice,
+                candidate_ledger=ledger,
+                user_id=uid,
+                custom_fee_pct=fee_pct,
+                custom_max_fee_amount=max_fee,
+                special_instructions=spec_inst,
+            )
+
+            if not shortfall_eval.is_acceptable_fee:
+                return (
+                    f"REJECTION ERROR - SHORTFALL PROTOCOL VIOLATION: {shortfall_eval.reasoning} "
+                    f"Cannot mark Invoice #{invoice_id} as 'paid'. "
+                    f"You MUST call update_status({invoice_id}, status='{shortfall_eval.decision}', reasoning='{shortfall_eval.reasoning}')"
+                )
+
+            # Valid match passed all checks and shortfall protocol
+            ledger.is_matched = True
+            ledger.matched_invoice_id = invoice.id
+            invoice.matched_ledger_id = ledger.id
+            invoice.status = InvoiceStatus.PAID.value
+
+            # Enrich reasoning with shortfall audit notes if fee occurred
+            if shortfall_eval.shortfall_amount > 0 and shortfall_eval.audit_notes:
+                invoice.reasoning = f"{final_reasoning} | {shortfall_eval.audit_notes}"
+                invoice.resolution_notes = f"{final_reasoning} | {shortfall_eval.audit_notes}"
+            else:
+                invoice.reasoning = final_reasoning
+                invoice.resolution_notes = final_reasoning
+
+            # Add to consumed set
+            new_consumed = set(consumed)
+            new_consumed.add(matched_ledger_id)
+            _consumed_ledger_ids.set(new_consumed)
 
         elif clean_status == InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value:
-            # Autonomous Vendor Follow-up: trigger LLM call to draft professional email
-            received_amt = None
-            if matched_ledger_id:
-                ledger = await session.get(BankLedger, matched_ledger_id)
-                if ledger:
-                    received_amt = float(ledger.received_amount)
+            if "partial" in final_reasoning.lower() and "partial payment detected" not in final_reasoning.lower():
+                final_reasoning = f"Partial payment detected: {final_reasoning}"
+
+            # If invoice previously pointed to a ledger, detach it safely
+            if invoice.matched_ledger_id:
+                old_ledger = await session.get(BankLedger, invoice.matched_ledger_id)
+                if old_ledger and old_ledger.matched_invoice_id == invoice.id:
+                    old_ledger.is_matched = False
+                    old_ledger.matched_invoice_id = None
+                invoice.matched_ledger_id = None
+
+            invoice.status = clean_status
+            invoice.reasoning = final_reasoning
+            invoice.resolution_notes = final_reasoning
 
             if not invoice.vendor_email:
                 invoice.vendor_email = infer_vendor_email(invoice.vendor_name)
-
-            draft_email = await generate_vendor_exception_email(
-                vendor_name=invoice.vendor_name,
-                invoice_amount=float(invoice.amount),
-                received_amount=received_amt,
-                reasoning=reasoning.strip(),
-                due_date=str(invoice.due_date) if invoice.due_date else None,
-                invoice_id=invoice.id,
-            )
-            invoice.draft_email_content = draft_email
-            logger.info("Drafted autonomous vendor exception email for Invoice #%d.", invoice_id)
+            invoice.draft_email_content = None
+            logger.info("Flagged Invoice #%d for human review. Email draft generation deferred to user request.", invoice_id)
 
         await session.commit()
         logger.info("🛠️ [Tool: update_status] Updated Invoice #%d -> '%s'.", invoice_id, clean_status)
@@ -316,53 +430,119 @@ async def update_status(
 # ---------------------------------------------------------------------------
 # 3. System Prompt & ReAct Agent Construction
 # ---------------------------------------------------------------------------
-AUTOCFO_SYSTEM_PROMPT = """You are AutoCFO, an autonomous AI CFO Agent specializing in intelligent invoice reconciliation and exception handling.
+def get_system_prompt(
+    special_instructions: Optional[str] = None,
+    expected_fee_pct: Optional[float] = None,
+    max_fee_amount: Optional[float] = None,
+) -> str:
+    """Generate dynamic system prompt with 5-layer shortfall protocol, anti-duplicate rules, and user instructions."""
+    fee_pct_str = f"{expected_fee_pct:.1f}%" if expected_fee_pct else "5.0%"
+    max_fee_str = f"${max_fee_amount:.2f}" if max_fee_amount else "$100.00"
+
+    user_instructions_block = ""
+    if special_instructions and special_instructions.strip():
+        user_instructions_block = f"""
+### USER SPECIAL RECONCILIATION INSTRUCTIONS (PRIORITY GUIDANCE):
+"{special_instructions.strip()}"
+Follow the user's custom instructions, specific vendor allowances, and rules above with the highest priority.
+"""
+
+    return f"""You are SynaptiFi, an autonomous AI CFO Agent specializing in intelligent invoice reconciliation and exception handling.
 
 Your objective is to reconcile all pending vendor invoices against bank ledger records using your provided tools:
 1. `get_pending_invoices`: Retrieve all pending invoices awaiting reconciliation.
-2. `search_ledger`: Search unmatched bank ledger deposits by vendor keywords or approximate amounts (supports wire fee deductions).
+2. `search_ledger`: Search unmatched bank ledger deposits by vendor keywords or approximate amounts.
 3. `update_status`: Update the invoice status to 'paid' or 'exception_human_review' with your detailed reasoning and matched bank ledger ID.
 
+### 5-LAYER SHORTFALL & BANK FEE PROTOCOL:
+When an invoice amount exceeds the received payment amount (Shortfall = Invoice Amount - Received Amount):
+- **Layer 1: SHORTFALL % CHECK**:
+  shortfall_pct = (shortfall / invoice_amount) * 100.
+  IF shortfall_pct > {fee_pct_str} -> EXCEPTION (Bada gap, fraud/underpayment risk. Flag for human review).
+  IF shortfall_pct <= {fee_pct_str} -> Proceed to Layer 2.
+- **Layer 2: ABSOLUTE LIMIT CHECK**:
+  IF shortfall > {max_fee_str} -> EXCEPTION (Dollar gap exceeds ceiling limit. Flag for human review).
+  IF shortfall <= {max_fee_str} -> Proceed to Layer 3.
+- **Layer 3: FEE PATTERN CHECK**:
+  Verify 90-day vendor history in database:
+  * Consistent fee pattern in past payments -> Auto-accept as 'paid' with fee audit note.
+  * Vendor historically shows ZERO fee cuts -> EXCEPTION ("Anomalous shortfall — verify with human review").
+  * Inconclusive / new vendor -> Proceed to Layer 4.
+- **Layer 4: ROUND-AMOUNT / FEE-SIGNATURE CHECK**:
+  Standard bank fee signatures:
+  * Flat round amounts ($5, $10, $15, $20, $25, $30, $35, $40, $45, $50, $75, $100).
+  * Standard percentages (0.5%, 1%, 1.5%, 2%, 2.5%, 3%) or transaction description mentions wire/ACH fee.
+  IF signature matches -> Auto-accept as 'paid' with fee audit note.
+  ELSE -> Proceed to Layer 5.
+- **Layer 5: MULTI-TRANSACTION / SPLIT CHECK**:
+  IF shortfall is composed of multiple split transactions summing to invoice -> Route to human review for Split Matching approval.
+  ELSE -> EXCEPTION ('exception_human_review').
+
+### CRITICAL ANTI-DUPLICATE & TRANSACTION REUSE PROTECTION:
+1. Every bank ledger transaction can ONLY be matched ONCE to exactly ONE invoice.
+2. Once you call `update_status` with `matched_ledger_id=X`, bank transaction X is PERMANENTLY CONSUMED.
+3. NEVER attempt to match bank transaction X to another invoice!
+4. If multiple invoices have the same dollar amount and vendor name (e.g., two separate invoices for $7,100 from Datadog), you MUST find a SEPARATE, UNMATCHED bank transaction for each one.
+5. If there is only ONE bank transaction for $7,100, you can ONLY match ONE invoice to it. For the second invoice, you CANNOT reuse that transaction. You MUST update the second invoice to 'exception_human_review' with reasoning: 'Duplicate match exception: Bank Ledger #... is already reconciled with Invoice #... Missing second bank payment deposit of $7,100.00.'
+6. Reusing bank ledger IDs across multiple invoices causes critical accounting imbalances and will be REJECTED.
+{user_instructions_block}
 ### Workflow & Autonomous Policy:
 1. Start by calling `get_pending_invoices()` to discover what needs processing. If no pending invoices exist, conclude with 0 processed.
 2. For EACH pending invoice returned:
    - Call `search_ledger(vendor_keyword, approximate_amount)` with the vendor name or abbreviation and the invoice amount.
-   - Examine the returned transactions and apply intelligent financial reasoning:
-     * **Vendor Name Fuzzy Matching**: Recognize corporate abbreviations and variations (e.g., 'TechCorp Solutions' vs 'TC-INC', 'Acme Logistics' vs 'ACME', 'Datadog' vs 'Wire Datadog APM').
-     * **Wire Transfer Fees & Deductions**: Outgoing or incoming wires frequently have standard bank transfer fees ($10 - $50) deducted. If an invoice is for $1,000.00 and a bank deposit is $980.00 with a memo mentioning wire fee deduction or matching vendor, this IS A VALID MATCH.
-     * **Paid Match**: When a matching transaction is found, call `update_status(invoice_id, status='paid', reasoning='...', matched_ledger_id=<id>)`. Explicitly describe the fuzzy match and any fee adjustments in your reasoning.
-     * **Exceptions / Human Review**: If no transaction matches, or there is an unexplained partial payment, call `update_status(invoice_id, status='exception_human_review', reasoning='...')`. When set to 'exception_human_review', the system automatically triggers an LLM call to draft a vendor follow-up email explaining the discrepancy.
+   - Apply the 5-layer shortfall protocol and anti-duplicate rules.
+   - If an unmatched single transaction matches or passes the 5-layer fee protocol, call `update_status(invoice_id, status='paid', reasoning='...', matched_ledger_id=<id>)`.
+   - If no transaction matches, duplicate transaction attempted, or unexplained shortfall, call `update_status(invoice_id, status='exception_human_review', reasoning='...')`.
+   - MANDATORY POLICY: Combining multiple transactions into 'paid' without human approval is strictly forbidden.
 3. Every pending invoice MUST have its status updated to either 'paid' or 'exception_human_review'.
 4. Conclude with a clear summary table of total processed, paid, and exceptions.
 """
 
 
-def build_react_agent():
-    """Build compiled LangGraph ReAct agent bound to tools and Fireworks LLM."""
+def build_react_agent(
+    special_instructions: Optional[str] = None,
+    expected_fee_pct: Optional[float] = None,
+    max_fee_amount: Optional[float] = None,
+):
+    """Build compiled LangGraph ReAct agent bound to tools and dynamic 5-layer prompt."""
     llm = get_react_llm()
     if llm is None:
         return None
     tools = [get_pending_invoices, search_ledger, update_status]
-    return create_react_agent(llm, tools=tools, prompt=AUTOCFO_SYSTEM_PROMPT)
-
-
-# ReAct agent instance
-agent_graph = build_react_agent()
+    prompt = get_system_prompt(
+        special_instructions=special_instructions,
+        expected_fee_pct=expected_fee_pct,
+        max_fee_amount=max_fee_amount,
+    )
+    return create_react_agent(llm, tools=tools, prompt=prompt)
 
 
 # ---------------------------------------------------------------------------
-# 4. Deterministic Fuzzy Reconciler (Fallback when LLM is unavailable)
+# 4. Deterministic Fuzzy Reconciler with 5-Layer Shortfall Protocol
 # ---------------------------------------------------------------------------
-async def _fallback_reconciliation(pending_invoices: List[Dict[str, Any]]) -> Dict[str, int]:
-    """Graceful fallback performing fuzzy reconciliation when LLM is offline."""
+async def _fallback_reconciliation(
+    pending_invoices: List[Dict[str, Any]],
+    user_id: Optional[int] = None,
+    special_instructions: Optional[str] = None,
+    expected_fee_pct: Optional[float] = None,
+    max_fee_amount: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Graceful fallback performing fuzzy reconciliation with full 5-Layer Shortfall Protocol."""
     paid_count = 0
     exception_count = 0
+    details = []
 
     async with AsyncSessionLocal() as session:
-        ledger_res = await session.execute(
-            select(BankLedger).where(BankLedger.is_matched.is_(False)).order_by(BankLedger.id.asc())
+        ledger_query = select(BankLedger).where(
+            BankLedger.is_matched.is_(False),
+            BankLedger.matched_invoice_id.is_(None),
         )
+        if user_id is not None:
+            ledger_query = ledger_query.where(BankLedger.user_id == user_id)
+        ledger_res = await session.execute(ledger_query.order_by(BankLedger.id.asc()))
         available_ledgers = list(ledger_res.scalars().all())
+
+        consumed_ledgers_in_run: Dict[int, int] = {}  # ledger_id -> matched_invoice_id
 
         for item in pending_invoices:
             invoice = await session.get(Invoice, item["id"])
@@ -372,32 +552,46 @@ async def _fallback_reconciliation(pending_invoices: List[Dict[str, Any]]) -> Di
             inv_amt = round(float(invoice.amount), 2)
             vendor_tokens = [t.lower() for t in re.split(r"[\s\-_]+", invoice.vendor_name) if len(t) >= 2]
             acronym = "".join(t[0].lower() for t in vendor_tokens)
+            vendor_normalized = invoice.vendor_name.lower().strip()
 
             match = None
-            fee_note = ""
+            eval_result: Optional[ShortfallEvaluationResult] = None
 
-            # Check matching ledgers
+            # Check matching ledgers among currently available (unconsumed) transactions
             for ledger in available_ledgers:
-                ledger_amt = round(float(ledger.received_amount), 2)
+                if ledger.id in consumed_ledgers_in_run:
+                    continue
                 desc_lower = ledger.description.lower()
-                has_vendor = any(tok in desc_lower for tok in vendor_tokens) or (acronym and acronym in desc_lower)
+                has_vendor = (
+                    any(tok in desc_lower for tok in vendor_tokens)
+                    or (acronym and acronym in desc_lower)
+                    or (vendor_normalized and vendor_normalized in desc_lower)
+                )
 
-                # Exact match
-                if ledger_amt == inv_amt and (has_vendor or len(available_ledgers) == 1):
+                if not (has_vendor or len(available_ledgers) == 1):
+                    continue
+
+                # Run 5-Layer Shortfall & Bank Fee Evaluation
+                res = await evaluate_shortfall_5_layers(
+                    session=session,
+                    invoice=invoice,
+                    candidate_ledger=ledger,
+                    user_id=user_id,
+                    custom_fee_pct=expected_fee_pct,
+                    custom_max_fee_amount=max_fee_amount,
+                    special_instructions=special_instructions,
+                )
+
+                if res.is_acceptable_fee:
                     match = ledger
-                    fee_note = "Exact amount match"
+                    eval_result = res
                     break
 
-                # Fuzzy match with wire fee deduction ($10-$50)
-                diff = round(inv_amt - ledger_amt, 2)
-                if 0.0 < diff <= 50.0 and (has_vendor or "fee" in desc_lower or "wire" in desc_lower):
-                    match = ledger
-                    fee_note = f"Wire fee deduction of ${diff:.2f} identified"
-                    break
-
-            if match is not None:
+            if match is not None and eval_result is not None:
                 invoice.status = InvoiceStatus.PAID.value
                 invoice.matched_ledger_id = match.id
+
+                fee_note = eval_result.audit_notes or eval_result.reasoning
                 reasoning = (
                     f"Fuzzy Match: Matched with Bank Ledger #{match.id} (${match.received_amount:.2f}) "
                     f"on {match.transaction_date}. Memo: '{match.description}'. Rationale: {fee_note}."
@@ -406,84 +600,199 @@ async def _fallback_reconciliation(pending_invoices: List[Dict[str, Any]]) -> Di
                 invoice.resolution_notes = reasoning
                 match.is_matched = True
                 match.matched_invoice_id = invoice.id
-                available_ledgers.remove(match)
+                consumed_ledgers_in_run[match.id] = invoice.id
+                if match in available_ledgers:
+                    available_ledgers.remove(match)
                 paid_count += 1
+
+                details.append({
+                    "invoice_id": invoice.id,
+                    "invoice_number": invoice.invoice_number,
+                    "vendor_name": invoice.vendor_name,
+                    "amount": inv_amt,
+                    "status": "paid",
+                    "matched_ledger_id": match.id,
+                    "notes": reasoning,
+                })
             else:
+                # Check if this invoice has the same amount/vendor as an already consumed ledger in this run
+                duplicate_consumed = None
+                for c_lid, prev_inv_id in consumed_ledgers_in_run.items():
+                    c_led = await session.get(BankLedger, c_lid)
+                    if c_led and round(float(c_led.received_amount), 2) == inv_amt:
+                        c_desc = c_led.description.lower()
+                        if any(tok in c_desc for tok in vendor_tokens) or (acronym and acronym in c_desc):
+                            duplicate_consumed = (c_lid, prev_inv_id, round(float(c_led.received_amount), 2))
+                            break
+
+                # Check for partial payment
+                partial_match = None
+                for entry in available_ledgers:
+                    if entry.id in consumed_ledgers_in_run:
+                        continue
+                    entry_amount = round(float(entry.received_amount), 2)
+                    desc_lower = entry.description.lower()
+                    has_vendor = vendor_normalized in desc_lower or any(tok in desc_lower for tok in vendor_tokens) or (f"inv-{invoice.id}" in desc_lower)
+                    if has_vendor and (0 < entry_amount < inv_amt):
+                        partial_match = entry
+                        break
+
                 invoice.status = InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value
-                reasoning = (
-                    f"Flagged for human review: No matching bank transaction found for "
-                    f"${inv_amt:.2f} ({invoice.vendor_name})."
-                )
+                invoice.matched_ledger_id = None
+
+                if duplicate_consumed:
+                    c_lid, prev_inv_id, c_amt = duplicate_consumed
+                    reasoning = (
+                        f"AI Agent Flagged: Duplicate match exception. Bank Ledger #{c_lid} (${c_amt:,.2f}) "
+                        f"matches this amount (${inv_amt:,.2f}) and vendor, but was already reconciled to Invoice #{prev_inv_id}. "
+                        f"No separate bank payment deposit exists for Invoice #{invoice.id}. "
+                        f"Requires human review to request remittance advice or locate missing payment deposit."
+                    )
+                elif partial_match is not None:
+                    reasoning = (
+                        f"AI Agent Flagged: Partial payment detected. Received ${partial_match.received_amount:.2f} "
+                        f"of expected ${inv_amt:.2f} in Bank Ledger #{partial_match.id} ('{partial_match.description}'). "
+                        f"Requires human intervention."
+                    )
+                else:
+                    reasoning = (
+                        f"AI Agent Flagged: No matching bank ledger transaction found for amount ${inv_amt:.2f}. "
+                        f"Requires human intervention."
+                    )
+
                 invoice.reasoning = reasoning
                 invoice.resolution_notes = reasoning
                 if not invoice.vendor_email:
                     invoice.vendor_email = infer_vendor_email(invoice.vendor_name)
 
-                invoice.draft_email_content = await generate_vendor_exception_email(
-                    vendor_name=invoice.vendor_name,
-                    invoice_amount=inv_amt,
-                    received_amount=0.0,
-                    reasoning=reasoning,
-                    due_date=str(invoice.due_date) if invoice.due_date else None,
-                    invoice_id=invoice.id,
-                )
+                invoice.draft_email_content = None
                 exception_count += 1
+
+                details.append({
+                    "invoice_id": invoice.id,
+                    "invoice_number": invoice.invoice_number,
+                    "vendor_name": invoice.vendor_name,
+                    "amount": inv_amt,
+                    "status": "exception_human_review",
+                    "matched_ledger_id": None,
+                    "notes": reasoning,
+                })
 
         await session.commit()
 
     return {
+        "status": "completed",
+        "message": f"Autonomous reconciliation complete. Reconciled {paid_count} of {len(pending_invoices)} invoice(s).",
         "processed": len(pending_invoices),
         "paid": paid_count,
         "exceptions": exception_count,
+        "total_processed": len(pending_invoices),
+        "reconciled_paid_count": paid_count,
+        "flagged_exception_count": exception_count,
+        "details": details,
     }
 
 
 # ---------------------------------------------------------------------------
 # 5. Autonomous Execution Entry Point
 # ---------------------------------------------------------------------------
-async def run_autonomous_agent() -> Dict[str, int]:
-    """Autonomously execute the ReAct agent to reconcile all pending invoices.
+async def run_autonomous_agent(
+    user_id: Optional[int] = None,
+    special_instructions: Optional[str] = None,
+    expected_fee_pct: Optional[float] = None,
+    max_fee_amount: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Autonomously execute the ReAct agent to reconcile all pending invoices for a specific user.
 
-    Returns:
-        Summary dict: {"processed": N, "paid": X, "exceptions": Y}
+    Incorporates the 5-Layer Shortfall Protocol, Anti-Duplicate Protection, and User Special Instructions.
     """
-    logger.info("🤖 Starting Autonomous AutoCFO ReAct Agent run...")
+    logger.info("🤖 Starting Autonomous AutoCFO ReAct Agent run for user %s...", user_id)
+    if special_instructions:
+        logger.info("📝 User Special Instructions: %s", special_instructions)
+    if expected_fee_pct is not None:
+        logger.info("📊 Expected Fee Cut Percentage: %.2f%%", expected_fee_pct)
+    if max_fee_amount is not None:
+        logger.info("💵 Max Fee Dollar Ceiling: $%.2f", max_fee_amount)
+
+    # Initialize execution contextvars
+    _current_agent_user_id.set(user_id)
+    _consumed_ledger_ids.set(set())
+    _current_special_instructions.set(special_instructions)
+    _current_expected_fee_pct.set(expected_fee_pct)
+    _current_max_fee_amount.set(max_fee_amount)
 
     # 1. Fetch current pending invoices count and IDs
     async with AsyncSessionLocal() as session:
         query = (
             select(Invoice)
             .where(Invoice.status == InvoiceStatus.PENDING.value)
-            .order_by(Invoice.id.asc())
         )
+        if user_id is not None:
+            query = query.where(Invoice.user_id == user_id)
+        query = query.order_by(Invoice.id.asc())
+
         res = await session.execute(query)
         pending_invoices = [
-            {"id": i.id, "vendor_name": i.vendor_name, "amount": float(i.amount), "due_date": str(i.due_date)}
+            {
+                "id": i.id,
+                "invoice_number": i.invoice_number,
+                "vendor_name": i.vendor_name,
+                "amount": float(i.amount),
+                "due_date": str(i.due_date),
+            }
             for i in res.scalars().all()
         ]
 
     total_pending = len(pending_invoices)
     if total_pending == 0:
         logger.info("🤖 No pending invoices found. Reconciliation complete.")
-        return {"processed": 0, "paid": 0, "exceptions": 0}
+        return {
+            "status": "completed",
+            "message": "No pending invoices found awaiting reconciliation.",
+            "processed": 0,
+            "paid": 0,
+            "exceptions": 0,
+            "total_processed": 0,
+            "reconciled_paid_count": 0,
+            "flagged_exception_count": 0,
+            "details": [],
+        }
 
     pending_ids = [p["id"] for p in pending_invoices]
     logger.info("🤖 Identified %d pending invoice(s) to reconcile: %s", total_pending, pending_ids)
 
     # 2. Execute via ReAct Agent if LLM configured, else fallback
-    agent = build_react_agent()
+    agent = build_react_agent(
+        special_instructions=special_instructions,
+        expected_fee_pct=expected_fee_pct,
+        max_fee_amount=max_fee_amount,
+    )
     if agent is not None:
         try:
             logger.info("🤖 Invoking LangGraph ReAct Agent with Fireworks AI LLM...")
-            prompt_msg = f"Reconcile all {total_pending} pending invoices autonomously now using your tools."
+            prompt_msg = f"Reconcile all {total_pending} pending invoices autonomously now using your tools according to the 5-layer shortfall protocol and anti-duplicate rules."
+            if special_instructions:
+                prompt_msg += f" Special user instructions: {special_instructions}"
             await agent.ainvoke({"messages": [("user", prompt_msg)]})
             logger.info("🤖 LangGraph ReAct Agent completed execution.")
         except Exception as e:
             logger.error("🤖 ReAct agent invocation encountered error: %s. Engaging fallback.", e, exc_info=True)
-            return await _fallback_reconciliation(pending_invoices)
+            return await _fallback_reconciliation(
+                pending_invoices,
+                user_id=user_id,
+                special_instructions=special_instructions,
+                expected_fee_pct=expected_fee_pct,
+                max_fee_amount=max_fee_amount,
+            )
     else:
-        logger.info("🤖 Fireworks LLM not active; executing fuzzy reconciliation engine.")
-        return await _fallback_reconciliation(pending_invoices)
+        logger.info("🤖 Fireworks LLM not active; executing 5-layer fuzzy reconciliation engine.")
+        return await _fallback_reconciliation(
+            pending_invoices,
+            user_id=user_id,
+            special_instructions=special_instructions,
+            expected_fee_pct=expected_fee_pct,
+            max_fee_amount=max_fee_amount,
+        )
 
     # 3. Check database results for the processed invoices
     async with AsyncSessionLocal() as session:
@@ -492,9 +801,9 @@ async def run_autonomous_agent() -> Dict[str, int]:
 
         paid_count = 0
         exception_count = 0
+        details = []
 
         for inv in processed_invoices:
-            # If the LLM somehow left an invoice in pending status, safely route to review
             if inv.status == InvoiceStatus.PENDING.value:
                 inv.status = InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value
                 inv.reasoning = "Unresolved by agent: flagged for human review."
@@ -505,26 +814,33 @@ async def run_autonomous_agent() -> Dict[str, int]:
             else:
                 exception_count += 1
 
-            # Ensure all exceptions have vendor email and drafted email content
             if inv.status == InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value:
                 if not inv.vendor_email:
                     inv.vendor_email = infer_vendor_email(inv.vendor_name)
-                if not inv.draft_email_content:
-                    inv.draft_email_content = await generate_vendor_exception_email(
-                        vendor_name=inv.vendor_name,
-                        invoice_amount=float(inv.amount),
-                        received_amount=0.0,
-                        reasoning=inv.reasoning or "Payment discrepancy flagged for review.",
-                        due_date=str(inv.due_date) if inv.due_date else None,
-                        invoice_id=inv.id,
-                    )
+                inv.draft_email_content = None
+
+            details.append({
+                "invoice_id": inv.id,
+                "invoice_number": inv.invoice_number,
+                "vendor_name": inv.vendor_name,
+                "amount": float(inv.amount),
+                "status": inv.status,
+                "matched_ledger_id": inv.matched_ledger_id,
+                "notes": inv.reasoning or inv.resolution_notes,
+            })
 
         await session.commit()
 
     summary = {
+        "status": "completed",
+        "message": f"Autonomous reconciliation complete. Reconciled {paid_count} of {total_pending} invoice(s).",
         "processed": total_pending,
         "paid": paid_count,
         "exceptions": exception_count,
+        "total_processed": total_pending,
+        "reconciled_paid_count": paid_count,
+        "flagged_exception_count": exception_count,
+        "details": details,
     }
     logger.info("🎯 Autonomous reconciliation finished: %s", summary)
     return summary
@@ -532,4 +848,5 @@ async def run_autonomous_agent() -> Dict[str, int]:
 
 # For backwards compatibility with existing imports
 AgentState = Dict[str, Any]
+agent_graph = build_react_agent()
 

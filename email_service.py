@@ -320,3 +320,127 @@ def _print_simulated_dispatch(
         f"{sep}\n",
         flush=True,
     )
+
+
+def send_email_with_csv_attachment(
+    recipient_email: str,
+    subject: str,
+    body: str,
+    csv_filename: str,
+    csv_content: str,
+    html_body: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Send an executive email report with a CSV file attached via Gmail SMTP or simulated fallback.
+
+    Args:
+        recipient_email: Destination email address.
+        subject: Email subject line.
+        body: Plain text body content.
+        csv_filename: Name of the attached CSV file (e.g. 'unresolved_issues.csv').
+        csv_content: Raw CSV string content.
+        html_body: Optional custom HTML body.
+
+    Returns:
+        Dict reporting delivery status, attachment metadata, and timestamp.
+    """
+    gmail_user, gmail_secret = get_gmail_credentials()
+    timestamp_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC")
+
+    # 1. If Gmail is not configured, run simulated delivery with high-visibility audit output
+    if not gmail_user or not gmail_secret:
+        sep = "=" * 74
+        div = "-" * 74
+        print(
+            f"\n{sep}\n"
+            f"📧 [SIMULATED EMAIL WITH CSV ATTACHMENT - GMAIL UNCONFIGURED]\n"
+            f"Timestamp:   {timestamp_str}\n"
+            f"To:          {recipient_email}\n"
+            f"Subject:     {subject}\n"
+            f"Attachment:  {csv_filename} ({len(csv_content.encode('utf-8'))} bytes)\n"
+            f"{div}\n"
+            f"{body}\n"
+            f"{div}\n"
+            f"CSV PREVIEW (first 500 chars):\n"
+            f"{csv_content[:500]}\n"
+            f"{sep}\n",
+            flush=True,
+        )
+        return {
+            "success": True,
+            "is_real_email": False,
+            "sender_email": "finance-operation@autocfo.local",
+            "recipient_email": recipient_email,
+            "subject": subject,
+            "attachment_filename": csv_filename,
+            "attachment_size": len(csv_content.encode("utf-8")),
+            "message": f"Simulated delivery: Email and CSV ({csv_filename}) dispatched to {recipient_email}.",
+        }
+
+    # 2. Build Multipart message
+    msg = MIMEMultipart("mixed")
+    msg["From"] = f"AutoCFO Finance Operations <{gmail_user}>"
+    msg["To"] = recipient_email.strip()
+    msg["Subject"] = subject
+    msg["Reply-To"] = gmail_user
+    msg["Date"] = datetime.utcnow().strftime("%a, %d %b %Y %H:%M:%S +0000")
+
+    # Alternative part for text + HTML
+    msg_alt = MIMEMultipart("alternative")
+    part_text = MIMEText(body, "plain", "utf-8")
+    part_html = MIMEText(
+        html_body or f"<pre style='font-family: monospace; font-size: 13px;'>{html.escape(body)}</pre>",
+        "html",
+        "utf-8",
+    )
+    msg_alt.attach(part_text)
+    msg_alt.attach(part_html)
+    msg.attach(msg_alt)
+
+    # Attach CSV file
+    part_csv = MIMEText(csv_content, "csv", "utf-8")
+    part_csv.add_header("Content-Disposition", "attachment", filename=csv_filename)
+    msg.attach(part_csv)
+
+    # 3. Connect and send via Gmail SMTP (SSL 465, fallback to STARTTLS 587)
+    last_error = None
+    try:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15) as server:
+            server.login(gmail_user, gmail_secret)
+            server.send_message(msg)
+            logger.info("Email with CSV (%s) dispatched to %s via SSL", csv_filename, recipient_email)
+            return {
+                "success": True,
+                "is_real_email": True,
+                "sender_email": gmail_user,
+                "recipient_email": recipient_email,
+                "subject": subject,
+                "attachment_filename": csv_filename,
+                "attachment_size": len(csv_content.encode("utf-8")),
+                "message": f"Real email with CSV ({csv_filename}) successfully dispatched to {recipient_email}.",
+            }
+    except Exception as ssl_err:
+        logger.warning("Gmail SSL failed for CSV email: %s. Trying STARTTLS on 587...", ssl_err)
+        last_error = ssl_err
+
+    try:
+        with smtplib.SMTP("smtp.gmail.com", 587, timeout=15) as server:
+            server.ehlo()
+            server.starttls()
+            server.ehlo()
+            server.login(gmail_user, gmail_secret)
+            server.send_message(msg)
+            logger.info("Email with CSV (%s) dispatched to %s via STARTTLS", csv_filename, recipient_email)
+            return {
+                "success": True,
+                "is_real_email": True,
+                "sender_email": gmail_user,
+                "recipient_email": recipient_email,
+                "subject": subject,
+                "attachment_filename": csv_filename,
+                "attachment_size": len(csv_content.encode("utf-8")),
+                "message": f"Real email with CSV ({csv_filename}) successfully dispatched to {recipient_email}.",
+            }
+    except Exception as tls_err:
+        logger.error("Failed to send CSV email via both SSL and TLS: %s (SSL: %s)", tls_err, last_error)
+        raise RuntimeError(f"Gmail SMTP dispatch failed: {str(tls_err)}")
+
