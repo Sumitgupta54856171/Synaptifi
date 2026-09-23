@@ -1,0 +1,1058 @@
+"""Pydantic schemas for request validation and response serialization."""
+
+from datetime import date, datetime
+from typing import Any, Dict, List, Optional
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from models import InvoiceStatus
+
+
+class InvoiceBase(BaseModel):
+    vendor_name: str = Field(..., min_length=1, max_length=255, description="Vendor or supplier name")
+    invoice_number: Optional[str] = Field(default=None, description="Invoice reference code or number")
+    amount: float = Field(..., ge=0, description="Total invoice amount in currency units")
+    due_date: date = Field(..., description="Invoice payment due date")
+    vendor_email: Optional[str] = Field(default=None, description="Vendor contact email address")
+    user_id: Optional[int] = Field(default=None, description="User ID owner")
+
+
+class InvoiceCreate(InvoiceBase):
+    status: Optional[InvoiceStatus] = Field(
+        default=InvoiceStatus.PENDING,
+        description="Initial invoice status (defaults to 'pending')",
+    )
+    resolution_notes: Optional[str] = Field(
+        default=None,
+        description="Optional initial notes or remarks",
+    )
+
+
+class InvoiceResponse(InvoiceBase):
+    id: int
+    status: str
+    vendor_email: Optional[str] = None
+    draft_email_content: Optional[str] = None
+    matched_ledger_id: Optional[int] = None
+    matched_ledger_ids: Optional[str] = None
+    reasoning: Optional[str] = None
+    resolution_notes: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class SendVendorEmailRequest(BaseModel):
+    """Payload for reviewing, editing, and dispatching autonomous vendor email."""
+    vendor_email: Optional[str] = Field(default=None, description="Recipient vendor email address")
+    email_content: Optional[str] = Field(default=None, description="Updated or approved email body content")
+
+
+class SendVendorEmailResponse(BaseModel):
+    """Response confirmation after dispatching vendor email."""
+    status: str = Field(..., description="Dispatch status, e.g., 'success'")
+    message: str = Field(..., description="Confirmation message")
+    invoice_id: int = Field(..., description="Associated Invoice ID")
+    vendor_email: str = Field(..., description="Recipient email address")
+    email_content: str = Field(..., description="Dispatched email body")
+    is_real_email: bool = Field(default=False, description="True if dispatched via real Gmail SMTP")
+    sender_email: Optional[str] = Field(default=None, description="Sender Gmail address")
+
+
+class GenerateVendorEmailResponse(BaseModel):
+    """Response confirmation when on-demand draft email is generated for human review."""
+    invoice_id: int = Field(..., description="Associated Invoice ID")
+    vendor_name: str = Field(..., description="Vendor name")
+    vendor_email: str = Field(..., description="Recipient email address")
+    draft_email_content: str = Field(..., description="AI generated draft email body")
+
+
+class EmailConfigStatus(BaseModel):
+    """Status indicating whether real Gmail SMTP delivery is active."""
+    is_configured: bool = Field(..., description="True if Gmail credentials are provided")
+    sender_email: Optional[str] = Field(default=None, description="Configured sender Gmail account")
+
+
+class BankLedgerBase(BaseModel):
+    transaction_date: date = Field(..., description="Date transaction was recorded by the bank")
+    received_amount: float = Field(..., ge=0, description="Amount received in bank account")
+    description: str = Field(..., min_length=1, max_length=500, description="Transaction memo or description")
+    reference_id: Optional[str] = Field(default=None, description="Bank transaction reference ID")
+    user_id: Optional[int] = Field(default=None, description="User ID owner")
+
+
+class BankLedgerCreate(BankLedgerBase):
+    pass
+
+
+class BankLedgerResponse(BankLedgerBase):
+    id: int
+    is_matched: bool
+    matched_invoice_id: Optional[int] = None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ResolveExceptionRequest(BaseModel):
+    """Schema for human review resolution of an invoice exception."""
+
+    action: Optional[str] = Field(
+        default=None,
+        description="Resolution action: 'paid' or 'rejected'",
+    )
+    status: Optional[str] = Field(
+        default=None,
+        description="Alternative key for resolution action: 'paid' or 'rejected'",
+    )
+    notes: Optional[str] = Field(
+        default=None,
+        description="Reviewer notes or reason for approval/rejection",
+    )
+
+    @model_validator(mode="after")
+    def validate_action_or_status(self) -> "ResolveExceptionRequest":
+        effective_action = (self.action or self.status or "").strip().lower()
+        if effective_action not in (InvoiceStatus.PAID.value, InvoiceStatus.REJECTED.value):
+            raise ValueError(
+                f"Invalid resolution action '{effective_action}'. Allowed values are 'paid' or 'rejected'."
+            )
+        self.action = effective_action
+        self.status = effective_action
+        return self
+
+
+class ReconciliationDetail(BaseModel):
+    invoice_id: int
+    vendor_name: str
+    amount: float
+    status: str
+    notes: Optional[str] = None
+    matched_ledger_id: Optional[int] = None
+
+
+class RunReconciliationRequest(BaseModel):
+    """Optional payload when triggering autonomous AI reconciliation."""
+    special_instructions: Optional[str] = Field(
+        default=None,
+        description="Custom guidance or rules for the AI Agent to follow during reconciliation",
+    )
+    expected_fee_pct: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=25.0,
+        description="Expected bank fee cut percentage (e.g. 2.5 for 2.5% fee tolerance)",
+    )
+    max_fee_amount: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        description="Maximum absolute fee dollar amount permitted (Layer 2 ceiling, default $100.00)",
+    )
+
+
+class ReconciliationResponse(BaseModel):
+    status: str = Field(..., description="Execution status e.g. 'completed'")
+    message: str = Field(..., description="Human-readable summary message")
+    total_processed: int = Field(..., description="Number of pending invoices evaluated")
+    reconciled_paid_count: int = Field(..., description="Number of invoices reconciled to paid")
+    flagged_exception_count: int = Field(..., description="Number of invoices flagged for human review")
+    details: List[ReconciliationDetail] = Field(default_factory=list, description="Itemized reconciliation outcomes")
+
+
+class DuplicateMatchDetail(BaseModel):
+    ledger_id: int
+    ledger_reference: Optional[str] = None
+    ledger_amount: float
+    ledger_description: str
+    matched_invoice_ids: List[int]
+    matched_invoices: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class ReconciliationAuditReport(BaseModel):
+    status: str
+    is_clean: bool
+    duplicate_count: int
+    total_invoices_count: int
+    total_invoices_amount: float
+    total_transactions_count: int
+    total_transactions_amount: float
+    total_paid_invoices_amount: float
+    total_matched_transactions_amount: float
+    paid_vs_matched_difference: float
+    duplicate_matches: List[DuplicateMatchDetail] = Field(default_factory=list)
+    recommendations: List[str] = Field(default_factory=list)
+
+
+class ResolveDuplicateMatchesResponse(BaseModel):
+    status: str
+    resolved_count: int
+    details: List[Dict[str, Any]] = Field(default_factory=list)
+    updated_audit: ReconciliationAuditReport
+
+
+class DashboardStats(BaseModel):
+    total_invoices: int
+    pending_count: int
+    paid_count: int
+    exception_count: int
+    rejected_count: int
+    total_invoice_amount: float
+    total_ledger_amount: float
+    reconciliation_rate_percent: float
+
+
+class AgentSummaryResponse(BaseModel):
+    """Summary response returned by the autonomous LangGraph agent."""
+    processed: int = Field(..., description="Total pending invoices evaluated")
+    paid: int = Field(..., description="Number of invoices reconciled and marked as paid")
+    exceptions: int = Field(..., description="Number of invoices flagged for human review")
+    total_processed: Optional[int] = Field(default=None, description="Alias for processed")
+    reconciled_paid_count: Optional[int] = Field(default=None, description="Alias for paid")
+    flagged_exception_count: Optional[int] = Field(default=None, description="Alias for exceptions")
+
+
+class UploadInvoiceResponse(BaseModel):
+    """Response returned upon receiving an invoice document upload."""
+    task_id: str = Field(..., description="Celery background task ID")
+    status: str = Field(..., description="Initial task status (e.g. PENDING)")
+    message: str = Field(..., description="Confirmation message")
+    filename: str = Field(..., description="Uploaded original filename")
+
+
+class TaskResponse(BaseModel):
+    """Response returned when polling Celery task status."""
+    task_id: str = Field(..., description="Celery background task ID")
+    status: str = Field(..., description="Current task state (PENDING, STARTED, PROGRESS, SUCCESS, FAILURE)")
+    message: Optional[str] = Field(default=None, description="Current progress or state description")
+    result: Optional[dict] = Field(default=None, description="Extracted invoice data if completed")
+    error: Optional[str] = Field(default=None, description="Error message if task failed")
+
+
+# ---------------------------------------------------------
+# Transaction Review & Duplicate Schemas (Module 2)
+# ---------------------------------------------------------
+class TransactionReviewResponse(BaseModel):
+    """Schema for a transaction awaiting human review."""
+    id: int
+    vendor_name: str
+    amount: float
+    date: datetime
+    status: str
+    confidence_score: Optional[float] = None
+    reason: Optional[str] = None
+    created_at: datetime
+    user_id: Optional[int] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ReviewActionPayload(BaseModel):
+    """Payload for resolving a duplicate payment review."""
+    action: str = Field(
+        ...,
+        description="Resolution action: 'approve' (clears to auto_reconciled) or 'reject' (flags duplicate_rejected).",
+    )
+    notes: Optional[str] = Field(default=None, description="Optional reviewer remarks or rationale.")
+
+
+class TransactionIngestRequest(BaseModel):
+    """Payload for ingesting a transaction into the duplicate check pipeline."""
+    vendor_name: str = Field(..., min_length=1, max_length=255)
+    amount: float = Field(..., gt=0)
+    date: Optional[datetime] = None
+    user_id: Optional[int] = None
+
+
+class InvoiceBatchItem(BaseModel):
+    """Single invoice item for batch ingestion."""
+    vendor_name: str = Field(..., min_length=1, max_length=255)
+    amount: float = Field(..., ge=0)
+    due_date: Optional[str] = Field(default=None)
+    invoice_number: Optional[str] = Field(default=None)
+    description: Optional[str] = Field(default=None)
+    status: Optional[str] = Field(default="pending")
+    user_id: Optional[int] = None
+
+
+class InvoiceBatchImportPayload(BaseModel):
+    """Payload for batch importing invoices into the system."""
+    invoices: List[InvoiceBatchItem] = Field(..., description="List of invoices to import")
+
+
+# ---------------------------------------------------------
+# Multi-Transaction Reconciliation Schemas (Split Payments)
+# ---------------------------------------------------------
+class MultiMatchTransactionItem(BaseModel):
+    id: int
+    transaction_date: str
+    received_amount: float
+    description: str
+
+
+class MultiMatchEvidence(BaseModel):
+    invoice_reference_match: bool = False
+    vendor_match: bool = False
+    currency_match: bool = True
+    date_window_match: bool = True
+    amount_match: bool = True
+
+
+class MultiMatchCandidate(BaseModel):
+    invoice_id: int
+    invoice_number: Optional[str] = None
+    vendor: Optional[str] = None
+    vendor_name: str
+    invoice_amount: float
+    paid_amount: Optional[float] = None
+    remaining_amount: Optional[float] = None
+    currency: Optional[str] = "USD"
+    due_date: str
+    status: Optional[str] = "MATCHED_AFTER_AGGREGATION"
+    match_type: Optional[str] = "SPLIT_PAYMENT"
+    transaction_count: Optional[int] = None
+    bank_transaction_ids: Optional[List[int]] = None
+    transaction_amounts: Optional[List[float]] = None
+    sum_of_transactions: Optional[float] = None
+    combined_amount: float
+    difference: float
+    amount_difference: Optional[float] = None
+    confidence: Optional[int] = None
+    confidence_score: float
+    evidence: Optional[MultiMatchEvidence] = None
+    reason: Optional[str] = None
+    reasoning: str
+    requires_human_review: bool = False
+    transactions: List[MultiMatchTransactionItem]
+
+
+class MultiMatchScanResponse(BaseModel):
+    status: str
+    total_exceptions_scanned: int
+    matches_found: int
+    candidates: List[MultiMatchCandidate]
+    rejected_candidates: Optional[List[Dict[str, Any]]] = None
+    ambiguous_matches: Optional[List[Dict[str, Any]]] = None
+    summary: Optional[Dict[str, Any]] = None
+
+
+class ApplyMultiMatchRequest(BaseModel):
+    invoice_id: int = Field(..., description="Target invoice ID to reconcile")
+    ledger_ids: List[int] = Field(..., min_length=2, description="List of bank ledger transaction IDs to combine")
+    notes: Optional[str] = Field(default=None, description="Optional reviewer audit note")
+
+
+class ApplyMultiMatchResponse(BaseModel):
+    status: str
+    message: str
+    invoice_id: int
+    vendor_name: str
+    invoice_amount: float
+    reconciled_amount: float
+    matched_ledger_ids: List[int]
+    resolution_notes: str
+
+
+# ---------------------------------------------------------
+# File Merge & Consolidation Schemas
+# ---------------------------------------------------------
+class BankLedgerBatchItem(BaseModel):
+    transaction_date: str = Field(..., description="Transaction date (YYYY-MM-DD)")
+    received_amount: float = Field(..., ge=0, description="Amount received or credited")
+    description: str = Field(..., min_length=1, description="Transaction memo or details")
+    reference_id: Optional[str] = Field(default=None, description="Check or transaction reference")
+    user_id: Optional[int] = None
+
+
+class BankLedgerBatchImportPayload(BaseModel):
+    transactions: List[BankLedgerBatchItem] = Field(..., description="List of bank transactions to batch import")
+
+
+class FileMergeSummaryItem(BaseModel):
+    filename: str
+    row_count: int
+    file_size: int
+    amount_sum: float
+
+
+class MergeProcessResponse(BaseModel):
+    status: str
+    merge_type: str
+    total_files: int
+    total_rows: int
+    total_amount: float
+    files_summary: List[FileMergeSummaryItem]
+    rows: List[Dict[str, Any]]
+    csv_content: str
+
+
+# ---------------------------------------------------------
+# AI Search Agent Schemas (Find Invoice & Financial Intelligence)
+# ---------------------------------------------------------
+class AISearchQueryRequest(BaseModel):
+    query: str = Field(..., min_length=1, description="Natural language search query from user")
+    filters: Optional[Dict[str, Any]] = Field(default=None, description="Optional explicit filters like date, vendor, status")
+
+
+class AISearchInvoiceItem(BaseModel):
+    id: int
+    invoice_number: Optional[str] = None
+    vendor_name: str
+    amount: float
+    due_date: str
+    status: str
+    vendor_email: Optional[str] = None
+    matched_ledger_id: Optional[int] = None
+    reasoning: Optional[str] = None
+    resolution_notes: Optional[str] = None
+    created_at: Optional[str] = None
+    user_id: Optional[int] = None
+
+
+class AISearchTransactionItem(BaseModel):
+    id: int
+    reference_id: Optional[str] = None
+    transaction_date: str
+    received_amount: float
+    description: str
+    is_matched: bool
+    matched_invoice_id: Optional[int] = None
+    user_id: Optional[int] = None
+
+
+class AISearchSummary(BaseModel):
+    total_invoices: int
+    total_amount: float
+    paid_amount: float
+    pending_amount: float
+    exception_amount: float
+    rejected_amount: float
+    all_approved: bool
+    approved_count: int
+    pending_count: int
+    exception_count: int
+    rejected_count: int
+    has_matching_invoice: bool
+    has_exceptions_or_flags: bool
+
+
+class AISearchQueryResponse(BaseModel):
+    query: str
+    ai_answer: str
+    intent: str
+    extracted_entities: Dict[str, Any]
+    summary: AISearchSummary
+    invoices: List[AISearchInvoiceItem]
+    matched_transactions: List[AISearchTransactionItem]
+    suggested_followups: List[str]
+
+
+# ---------------------------------------------------------
+# Authentication & User Management Schemas
+# ---------------------------------------------------------
+class UserRegisterRequest(BaseModel):
+    """Payload for user signup with country, subscription plan, and optional organization name."""
+    email: str = Field(..., min_length=5, max_length=255, description="Valid user email address")
+    password: str = Field(..., min_length=6, max_length=128, description="Password (min 6 characters)")
+    full_name: str = Field(..., min_length=1, max_length=255, description="User full legal or display name")
+    country: str = Field(default="United States", min_length=1, max_length=100, description="User country")
+    plan_id: Optional[str] = Field(default="starter", description="Selected plan: starter ($15), pro ($49), enterprise ($199), business ($300)")
+    organization_name: Optional[str] = Field(default=None, description="Custom organization name (allowed for $199 and $300 plans)")
+
+
+class UserLoginRequest(BaseModel):
+    """Payload for traditional email/password login."""
+    email: str = Field(..., description="Registered email address")
+    password: str = Field(..., description="Account password")
+
+
+class MemberLoginRequest(BaseModel):
+    """Payload for Organization Member sign-in requiring Organization ID, Email, and Password."""
+    organization_id: str = Field(..., min_length=1, description="Organization ID (e.g. 1) or slug code")
+    email: str = Field(..., description="Registered member work email")
+    password: str = Field(..., description="Account password")
+
+
+class OAuthLoginRequest(BaseModel):
+    """Payload for OAuth social sign-in (Google, GitHub)."""
+    provider: str = Field(..., description="OAuth provider: google or github")
+    email: str = Field(..., description="User email from OAuth profile")
+    full_name: str = Field(..., description="User display name from OAuth profile")
+    country: Optional[str] = Field(default="United States", description="User country")
+    avatar_url: Optional[str] = Field(default=None, description="Optional profile image URL")
+
+
+class OAuthExchangeRequest(BaseModel):
+    """Payload for exchanging an OAuth authorization code."""
+    code: str = Field(..., description="Authorization code from provider")
+    redirect_uri: Optional[str] = Field(default=None, description="Redirect URI used in authorization request")
+    country: Optional[str] = Field(default="United States", description="User country")
+
+
+class OAuthProviderConfig(BaseModel):
+    configured: bool
+    client_id: Optional[str] = None
+    login_url: str
+
+
+class OAuthConfigResponse(BaseModel):
+    google: OAuthProviderConfig
+    github: OAuthProviderConfig
+
+
+class UserResponse(BaseModel):
+    """Serialized user account profile."""
+    id: int
+    email: str
+    full_name: str
+    country: str
+    auth_provider: str
+    role: str
+    current_plan_id: Optional[str] = "starter"
+    organization_id: Optional[int] = None
+    organization_name: Optional[str] = None
+    avatar_url: Optional[str] = None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AuthTokenResponse(BaseModel):
+    """Token and profile payload returned upon successful login or registration."""
+    access_token: str
+    token_type: str = "bearer"
+    user: UserResponse
+
+
+# ---------------------------------------------------------
+# Invoice Issue Tracking & 48h Escalation Schemas (Alert Center)
+# ---------------------------------------------------------
+class AlertIssueItem(BaseModel):
+    id: int
+    invoice_id: int
+    invoice_number: Optional[str] = None
+    vendor_name: str
+    amount: float
+    due_date: str
+    status: str
+    issue_description: str
+    created_at: str
+    hours_open: float
+    is_overdue_48h: bool
+    escalated_48h: bool
+    vendor_email: Optional[str] = None
+    matched_ledger_id: Optional[int] = None
+    user_id: Optional[int] = None
+
+
+class AlertIssueListResponse(BaseModel):
+    total_issues: int
+    open_count: int
+    overdue_48h_count: int
+    resolved_count: int
+    total_at_risk_amount: float
+    issues: List[AlertIssueItem]
+
+
+class SendAlertReportRequest(BaseModel):
+    recipient_email: str = Field(..., description="Target email address to receive CSV report")
+    include_resolved: bool = Field(default=False, description="Whether to include resolved issues")
+
+
+class SendAlertReportResponse(BaseModel):
+    success: bool
+    message: str
+    total_issues_reported: int
+    recipient_email: str
+    csv_filename: str
+    csv_content: str
+
+
+# ---------------------------------------------------------
+# Payment & Invoice Generation Reminder Schemas
+# ---------------------------------------------------------
+class ReminderCreate(BaseModel):
+    title: str = Field(..., min_length=1, max_length=255)
+    category: str = Field(default="payment_due", description="payment_due, invoice_generation, audit, custom")
+    vendor_name: Optional[str] = None
+    invoice_id: Optional[int] = None
+    amount: Optional[float] = None
+    remind_date: str = Field(..., description="YYYY-MM-DD")
+    frequency: str = Field(default="once", description="once, daily, every_48h, weekly")
+    notes: Optional[str] = None
+    user_email: Optional[str] = None
+    user_id: Optional[int] = None
+
+
+class ReminderUpdate(BaseModel):
+    title: Optional[str] = None
+    category: Optional[str] = None
+    status: Optional[str] = None
+    remind_date: Optional[str] = None
+    frequency: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class ReminderResponse(BaseModel):
+    id: int
+    user_email: str
+    title: str
+    category: str
+    vendor_name: Optional[str] = None
+    invoice_id: Optional[int] = None
+    amount: Optional[float] = None
+    remind_date: str
+    frequency: str
+    status: str
+    notes: Optional[str] = None
+    last_sent_at: Optional[datetime] = None
+    created_at: datetime
+    user_id: Optional[int] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+# ---------------------------------------------------------
+# Razorpay Subscription & Billing Schemas
+# ---------------------------------------------------------
+class PlanFeatures(BaseModel):
+    ai_reconciliation: bool = True
+    duplicate_review: bool = False
+    merge_invoice: bool = False
+    alert_system: bool = False
+    email_service: bool = False
+    ai_split: bool = False
+    auto_ingestion: bool = False
+    multi_company: bool = False
+    rbac: bool = False
+    custom_roles: bool = False
+    audit_logs: bool = False
+    api_keys: bool = False
+    webhooks: bool = False
+
+
+class PlanDetail(BaseModel):
+    id: str
+    name: str
+    tagline: str
+    price_usd: float
+    price_inr: float
+    invoice_limit: int
+    duration_days: int
+    popular: Optional[bool] = False
+    features: PlanFeatures
+    description: str
+
+
+class BillingSubscribeRequest(BaseModel):
+    plan_id: str = Field(..., description="Target plan ID: starter, pro, or enterprise")
+    return_url: Optional[str] = Field(default=None, description="Frontend return/callback URL after Razorpay checkout")
+
+
+class BillingSubscribeResponse(BaseModel):
+    status: str
+    payment_link_id: str
+    payment_url: str
+    plan_id: str
+    plan_name: str
+    amount_usd: float
+    amount_inr: float
+    amount_paise: int
+    currency: str
+    key_id: str
+    customer: Dict[str, Any]
+    callback_url: str
+
+
+class BillingStatusResponse(BaseModel):
+    user_id: int
+    email: str
+    full_name: str
+    current_plan_id: str
+    plan_name: str
+    subscription_status: str
+    is_trial: bool
+    trial_days_remaining: Optional[int] = None
+    trial_hours_remaining: Optional[int] = None
+    trial_ends_at: Optional[datetime] = None
+    billing_cycle_start: Optional[datetime] = None
+    billing_cycle_end: Optional[datetime] = None
+    invoices_processed_count: int
+    invoices_limit: int
+    invoices_remaining: int
+    usage_percentage: float
+    is_limit_reached: bool
+    features: PlanFeatures
+    razorpay_customer_id: Optional[str] = None
+    razorpay_subscription_id: Optional[str] = None
+
+
+class SimulateWebhookRequest(BaseModel):
+    event: str = Field(..., description="e.g. subscription.charged, subscription.halted, payment.captured")
+    plan_id: Optional[str] = Field(default="pro", description="starter, pro, or enterprise")
+    user_id: Optional[int] = None
+
+
+class SubscriptionHistoryItem(BaseModel):
+    id: int
+    plan_id: str
+    plan_name: str
+    amount_usd: float
+    amount_inr: float
+    currency: str = "USD"
+    status: str
+    payment_reference: str
+    payment_method: str
+    invoices_processed_count: int
+    invoices_limit: int
+    billing_cycle_start: datetime
+    billing_cycle_end: datetime
+    created_at: datetime
+    receipt_url: Optional[str] = None
+
+
+class SubscriptionHistoryResponse(BaseModel):
+    items: List[SubscriptionHistoryItem]
+    total_count: int
+
+
+# ============================================================================
+# Customer Support & AI Helpdesk Schemas (24-48h SLA & Strict Guardrails)
+# ============================================================================
+class SupportTicketCreate(BaseModel):
+    subject: str = Field(..., min_length=3, max_length=255, description="Brief subject of the support inquiry")
+    category: str = Field(
+        default="general",
+        description="Category: reconciliation, 5_layer_fees, duplicate_review, billing_subscription, ocr_extraction, general",
+    )
+    priority: str = Field(
+        default="medium",
+        description="Priority: low (48h), medium (48h), high (24h), critical (24h)",
+    )
+    message: str = Field(..., min_length=10, description="Detailed explanation of the issue or inquiry")
+
+
+class SupportTicketResponse(BaseModel):
+    id: int
+    ticket_number: str
+    user_id: int
+    user_email: str
+    subject: str
+    category: str
+    priority: str
+    message: str
+    attachment_filename: Optional[str] = None
+    attachment_url: Optional[str] = None
+    status: str
+    expected_sla_hours: int
+    sla_deadline: datetime
+    ai_response: Optional[str] = None
+    human_notes: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+    time_remaining_hours: Optional[float] = None
+    sla_status: Optional[str] = None  # "within_sla", "approaching_sla", "breached"
+
+
+class SupportTicketListResponse(BaseModel):
+    items: List[SupportTicketResponse]
+    total_count: int
+    open_count: int
+    sla_24h_count: int
+    sla_48h_count: int
+
+
+class SupportChatRequest(BaseModel):
+    query: str = Field(..., min_length=2, max_length=1000, description="Support question for SynaptiFi AI Specialist")
+    category: Optional[str] = Field(default=None, description="Optional domain category hint")
+    conversation_id: Optional[str] = Field(default=None, description="Optional conversation session ID")
+
+
+class SupportChatResponse(BaseModel):
+    query: str
+    in_scope: bool
+    answer: str
+    confidence: float
+    suggested_followups: List[str] = []
+    reference_docs: List[str] = []
+    timestamp: str
+
+
+# ============================================================================
+# Multi-Company, Team, RBAC, and Stripe Schemas
+# ============================================================================
+class CompanyCreate(BaseModel):
+    name: str = Field(..., min_length=2, max_length=255, description="Company display name")
+    legal_name: Optional[str] = Field(default=None, max_length=255)
+    tax_id: Optional[str] = Field(default=None, max_length=100, description="EIN / Tax ID")
+    currency: str = Field(default="USD", max_length=10)
+    country: str = Field(default="United States", max_length=100)
+    fiscal_year_start: str = Field(default="01-01", max_length=10)
+
+
+class CompanyUpdate(BaseModel):
+    name: Optional[str] = None
+    legal_name: Optional[str] = None
+    tax_id: Optional[str] = None
+    currency: Optional[str] = None
+    country: Optional[str] = None
+    fiscal_year_start: Optional[str] = None
+    is_active: Optional[bool] = None
+
+
+class CompanyResponse(BaseModel):
+    id: int
+    organization_id: int
+    name: str
+    legal_name: Optional[str] = None
+    tax_id: Optional[str] = None
+    currency: str
+    country: str
+    fiscal_year_start: str
+    is_active: bool
+    is_default: bool
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class CompanyListResponse(BaseModel):
+    items: List[CompanyResponse]
+    total_count: int
+    active_company_id: Optional[int] = None
+    max_companies: int = 10
+
+
+class TeamInviteRequest(BaseModel):
+    email: str = Field(..., description="Email of the invitee")
+    role_id: int = Field(..., description="System or custom role ID")
+    company_ids: List[int] = Field(..., description="List of company IDs user is granted access to")
+
+
+class TeamInviteResponse(BaseModel):
+    id: int
+    email: str
+    token: str
+    role_id: int
+    company_ids: List[int]
+    expires_at: datetime
+    invite_url: str
+
+
+class AcceptInviteRequest(BaseModel):
+    token: str = Field(..., description="Invitation token string")
+
+
+class TeamMemberResponse(BaseModel):
+    id: int
+    user_id: int
+    full_name: str
+    email: str
+    role_id: int
+    role_code: str
+    role_name: str
+    company_ids: List[int]
+    company_names: List[str]
+    is_active: bool
+    joined_at: datetime
+
+
+class TeamMemberListResponse(BaseModel):
+    items: List[TeamMemberResponse]
+    total_count: int
+    max_seats: int = 20
+
+
+class TeamMemberUpdateRequest(BaseModel):
+    role_id: Optional[int] = None
+    company_ids: Optional[List[int]] = None
+    is_active: Optional[bool] = None
+
+
+class RoleCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=100)
+    description: Optional[str] = None
+    permissions: List[str] = Field(..., min_length=1, description="List of permission keys")
+
+
+class RoleUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    permissions: Optional[List[str]] = None
+
+
+class RoleResponse(BaseModel):
+    id: int
+    name: str
+    code: str
+    description: Optional[str] = None
+    is_system: bool
+    permissions: List[str]
+
+
+class RoleListResponse(BaseModel):
+    items: List[RoleResponse]
+    total_count: int
+
+
+class PermissionResponse(BaseModel):
+    key: str
+    description: str
+    category: str
+
+
+class PermissionListResponse(BaseModel):
+    items: List[PermissionResponse]
+
+
+class AuditLogResponse(BaseModel):
+    id: int
+    organization_id: Optional[int] = None
+    company_id: Optional[int] = None
+    user_id: Optional[int] = None
+    user_email: Optional[str] = None
+    action: str
+    resource_type: str
+    resource_id: Optional[str] = None
+    details: Optional[str] = None
+    ip_address: Optional[str] = None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AuditLogListResponse(BaseModel):
+    items: List[AuditLogResponse]
+    total_count: int
+
+
+class ApiKeyCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=100)
+    scopes: Optional[str] = "read,write"
+
+
+class ApiKeyResponse(BaseModel):
+    id: int
+    name: str
+    key_prefix: str
+    scopes: str
+    is_active: bool
+    created_at: datetime
+    last_used_at: Optional[datetime] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ApiKeyCreatedResponse(ApiKeyResponse):
+    token: str = Field(..., description="Full secret API key. Only displayed once.")
+
+
+class WebhookCreateRequest(BaseModel):
+    url: str = Field(..., min_length=10, max_length=500)
+    events: Optional[str] = "*"
+
+
+class WebhookResponse(BaseModel):
+    id: int
+    url: str
+    secret: str
+    events: str
+    is_active: bool
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class StripeCheckoutSessionRequest(BaseModel):
+    plan_id: str = Field(default="business", description="Subscription plan ID, e.g. business")
+    success_url: Optional[str] = None
+    cancel_url: Optional[str] = None
+
+
+class StripeCheckoutSessionResponse(BaseModel):
+    status: str
+    session_id: str
+    checkout_url: str
+    customer_id: str
+    plan_id: str
+    plan_name: str
+    amount_usd: float
+    currency: str
+    publishable_key: str
+
+
+class StripePortalSessionResponse(BaseModel):
+    status: str
+    portal_url: str
+    customer_id: str
+
+
+# ============================================================================
+# CASH FLOW INTELLIGENCE SCHEMAS
+# ============================================================================
+
+class CashFlowForecastPoint(BaseModel):
+    date: str
+    day_offset: int
+    starting_balance: float
+    projected_inflows: float
+    projected_outflows: float
+    net_cash_flow: float
+    projected_balance: float
+    conservative_balance: float
+    optimistic_balance: float
+
+
+class CashFlowAgingBucket(BaseModel):
+    bucket: str
+    amount: float
+    count: int
+    percentage: float
+
+
+class CashFlowAnomaly(BaseModel):
+    id: str
+    severity: str = Field(..., description="'critical', 'warning', 'info', or 'success'")
+    title: str
+    description: str
+    impact_amount: Optional[float] = None
+    recommended_action: str
+    action_type: Optional[str] = None
+
+
+class CashFlowCategoryBreakdown(BaseModel):
+    category: str
+    inflow: float
+    outflow: float
+    net: float
+
+
+class CashFlowMetrics(BaseModel):
+    current_cash_balance: float
+    total_inflows_30d: float
+    total_outflows_30d: float
+    net_cash_flow_30d: float
+    monthly_burn_rate: float
+    runway_months: Optional[float] = None
+    runway_days: Optional[int] = None
+    is_runway_infinite: bool = False
+    safety_reserve_threshold: float
+    days_to_safety_breach: Optional[int] = None
+    dso_days: float = 0.0
+    dpo_days: float = 0.0
+    pending_invoices_count: int = 0
+    pending_invoices_amount: float = 0.0
+    overdue_invoices_count: int = 0
+    overdue_invoices_amount: float = 0.0
+
+
+class CashFlowAnalyticsResponse(BaseModel):
+    company_id: Optional[int] = None
+    company_name: Optional[str] = None
+    currency: str = "USD"
+    as_of_date: str
+    forecast_days: int = 30
+    metrics: CashFlowMetrics
+    forecast: List[CashFlowForecastPoint]
+    ar_aging: List[CashFlowAgingBucket]
+    ap_aging: List[CashFlowAgingBucket]
+    category_breakdown: List[CashFlowCategoryBreakdown]
+    anomalies: List[CashFlowAnomaly]

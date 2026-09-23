@@ -1,0 +1,980 @@
+export type InvoiceStatusType = 'pending' | 'paid' | 'exception_human_review' | 'rejected'
+
+export interface Invoice {
+  id: number
+  invoice_number?: string | null
+  user_id?: number | null
+  company_id?: number | null
+  vendor_name: string
+  amount: number
+  due_date: string
+  status: InvoiceStatusType
+  vendor_email?: string | null
+  draft_email_content?: string | null
+  matched_ledger_id?: number | null
+  matched_ledger_ids?: string | null
+  reasoning?: string | null
+  resolution_notes?: string | null
+  created_at?: string
+  updated_at?: string
+}
+
+export interface SendVendorEmailResponse {
+  status: string
+  message: string
+  invoice_id: number
+  vendor_email: string
+  email_content: string
+  is_real_email?: boolean
+  sender_email?: string | null
+}
+
+export interface GenerateVendorEmailResponse {
+  invoice_id: number
+  vendor_name: string
+  vendor_email: string
+  draft_email_content: string
+}
+
+export interface EmailConfigStatus {
+  is_configured: boolean
+  sender_email?: string | null
+}
+
+export interface BankLedger {
+  id: number
+  reference_id?: string | null
+  user_id?: number | null
+  company_id?: number | null
+  transaction_date: string
+  received_amount: number
+  description: string
+  is_matched: boolean
+  matched_invoice_id?: number | null
+  created_at?: string
+  updated_at?: string
+}
+
+export interface DashboardStats {
+  total_invoices: number
+  pending_count: number
+  paid_count: number
+  exception_count: number
+  rejected_count: number
+  total_invoice_amount: number
+  total_ledger_amount: number
+  reconciliation_rate_percent: number
+}
+
+export interface ReconciliationDetail {
+  invoice_id: number
+  invoice_number?: string | null
+  vendor_name: string
+  amount: number
+  status: string
+  notes?: string | null
+  matched_ledger_id?: number | null
+}
+
+export interface RunReconciliationOptions {
+  special_instructions?: string
+  expected_fee_pct?: number
+  max_fee_amount?: number
+}
+
+export interface DuplicateMatchDetail {
+  ledger_id: number
+  ledger_reference?: string | null
+  ledger_amount: number
+  ledger_description: string
+  matched_invoice_ids: number[]
+  matched_invoices: {
+    id: number
+    invoice_number?: string | null
+    vendor_name: string
+    amount: number
+    status: string
+  }[]
+}
+
+export interface ReconciliationAuditReport {
+  status: 'clean' | 'duplicate_detected' | 'discrepancy_detected' | string
+  is_clean: boolean
+  duplicate_count: number
+  total_invoices_count: number
+  total_invoices_amount: number
+  total_transactions_count: number
+  total_transactions_amount: number
+  total_paid_invoices_amount: number
+  total_matched_transactions_amount: number
+  paid_vs_matched_difference: number
+  duplicate_matches: DuplicateMatchDetail[]
+  recommendations: string[]
+}
+
+export interface ResolveDuplicateMatchesResponse {
+  status: string
+  resolved_count: number
+  details: any[]
+  updated_audit: ReconciliationAuditReport
+}
+
+export interface ReconciliationResponse {
+  status: string
+  message: string
+  total_processed: number
+  reconciled_paid_count: number
+  flagged_exception_count: number
+  details: ReconciliationDetail[]
+}
+
+export interface BannerNotification {
+  type: 'success' | 'destructive' | 'info'
+  message: string
+  subMessage?: string
+}
+
+export interface UploadInvoiceResponse {
+  task_id: string
+  status: string
+  message: string
+  filename: string
+}
+
+export interface ExtractedInvoiceSummary {
+  invoice_id: number
+  invoice_number?: string | null
+  user_id?: number | null
+  vendor_name: string
+  amount: number
+  due_date: string
+  status: string
+  reasoning?: string | null
+}
+
+export interface ExtractedBankTransactionSummary {
+  id: number
+  reference_id?: string | null
+  user_id?: number | null
+  transaction_date: string
+  received_amount: number
+  description: string
+  is_matched: boolean
+}
+
+export interface TaskStatusResponse {
+  task_id: string
+  status: 'PENDING' | 'STARTED' | 'PROGRESS' | 'SUCCESS' | 'FAILURE' | string
+  message?: string | null
+  result?: {
+    total_extracted?: number
+    invoices?: ExtractedInvoiceSummary[]
+    invoice_id?: number
+    vendor_name?: string
+    amount?: number
+    due_date?: string
+    status?: string
+    reasoning?: string | null
+    // Bank Statement fields
+    transactions?: ExtractedBankTransactionSummary[]
+    total_amount?: number
+    message?: string
+  } | null
+  error?: string | null
+}
+
+export interface DuplicateGroupMember {
+  page_number?: number | null
+  invoice_number?: string | null
+  vendor_name: string
+  amount: number
+  date: string
+  is_primary?: boolean
+}
+
+export interface DuplicateGroup {
+  group_id: string
+  group_name: string
+  vendor_name: string
+  amount: number
+  confidence_score: number
+  category: string
+  reason: string
+  verification_checklist?: string
+  matching_fields?: string[]
+  differing_fields?: string[]
+  invoices: DuplicateGroupMember[]
+}
+
+export interface TransactionItem {
+  id: number
+  vendor_name: string
+  amount: number
+  date: string
+  status: 'pending' | 'needs_human_review' | 'auto_reconciled' | 'duplicate_rejected' | string
+  confidence_score?: number | null
+  reason?: string | null
+  created_at: string
+  page_number?: number | null
+  invoice_number?: string | null
+  is_duplicate?: boolean
+  category?: 'High-Confidence Duplicate' | 'Likely Duplicate' | 'Potential Duplicate — Human Review' | 'Unique' | string | null
+  duplicate_group_id?: string | null
+  duplicate_group_name?: string | null
+  duplicate_of_pages?: number[]
+  duplicate_of_page?: number | null
+  duplicate_of_vendor?: string | null
+  matching_fields?: string[]
+  differing_fields?: string[]
+  verification_checklist?: string | null
+  currency?: string | null
+  customer_name?: string | null
+  description?: string | null
+  service_period?: string | null
+  po_number?: string | null
+}
+
+export interface ReviewResolutionResponse {
+  id: number
+  vendor_name: string
+  amount: number
+  date: string
+  status: string
+  confidence_score?: number | null
+  reason?: string | null
+  created_at: string
+}
+
+export interface MultiMatchTransactionItem {
+  id: number
+  transaction_date: string
+  received_amount: number
+  description: string
+}
+
+export interface MultiMatchEvidence {
+  invoice_reference_match: boolean
+  vendor_match: boolean
+  currency_match: boolean
+  date_window_match: boolean
+  amount_match: boolean
+}
+
+export interface MultiMatchCandidate {
+  invoice_id: number
+  invoice_number?: string
+  vendor?: string
+  vendor_name: string
+  invoice_amount: number
+  paid_amount?: number
+  remaining_amount?: number
+  currency?: string
+  due_date: string
+  status?: string
+  match_type?: string
+  transaction_count?: number
+  bank_transaction_ids?: number[]
+  transaction_amounts?: number[]
+  sum_of_transactions?: number
+  combined_amount: number
+  difference: number
+  amount_difference?: number
+  confidence?: number
+  confidence_score: number
+  evidence?: MultiMatchEvidence
+  reason?: string
+  reasoning: string
+  requires_human_review?: boolean
+  transactions: MultiMatchTransactionItem[]
+}
+
+export interface MultiMatchScanResponse {
+  status: string
+  total_exceptions_scanned: number
+  matches_found: number
+  candidates: MultiMatchCandidate[]
+  rejected_candidates?: any[]
+  ambiguous_matches?: any[]
+  summary?: Record<string, any>
+}
+
+export interface ApplyMultiMatchRequest {
+  invoice_id: number
+  ledger_ids: number[]
+  notes?: string
+}
+
+export interface ApplyMultiMatchResponse {
+  status: string
+  message: string
+  invoice_id: number
+  vendor_name: string
+  invoice_amount: number
+  reconciled_amount: number
+  matched_ledger_ids: number[]
+  resolution_notes: string
+}
+
+// ---------------------------------------------------------
+// File Merge & Consolidation Types
+// ---------------------------------------------------------
+export interface FileMergeSummaryItem {
+  filename: string
+  row_count: number
+  file_size: number
+  amount_sum: number
+}
+
+export interface MergedInvoiceRow {
+  vendor_name: string
+  amount: number
+  due_date: string
+  invoice_number?: string
+  description?: string
+  source_file: string
+}
+
+export interface MergedBankLedgerRow {
+  transaction_date: string
+  received_amount: number
+  description: string
+  reference_id?: string
+  source_file: string
+}
+
+export interface MergeProcessResponse {
+  status: string
+  merge_type: 'invoices' | 'bank_ledger'
+  total_files: number
+  total_rows: number
+  total_amount: number
+  files_summary: FileMergeSummaryItem[]
+  rows: Array<MergedInvoiceRow | MergedBankLedgerRow | any>
+  csv_content: string
+}
+
+export interface ImportLedgerBatchItem {
+  transaction_date: string
+  received_amount: number
+  description: string
+  reference_id?: string
+}
+
+export interface ImportLedgerBatchResponse {
+  status: string
+  imported_count: number
+  message: string
+}
+
+export interface ImportInvoiceBatchItem {
+  vendor_name: string
+  amount: number
+  due_date?: string
+  invoice_number?: string
+  description?: string
+  status?: string
+}
+
+export interface ImportInvoiceBatchResponse {
+  success: boolean
+  imported_count: number
+  message: string
+  invoice_ids: number[]
+}
+
+export interface UploadAndCheckResponse {
+  success: boolean
+  filename: string
+  total_extracted: number
+  total_invoices_analyzed?: number
+  high_confidence_duplicates?: number
+  likely_duplicates?: number
+  potential_duplicates?: number
+  unique_invoices?: number
+  duplicate_count: number
+  unique_count: number
+  has_duplicates: boolean
+  overall_duplicate_risk?: 'High' | 'Medium' | 'Low' | string
+  duplicate_groups?: DuplicateGroup[]
+  transactions: TransactionItem[]
+  message: string
+}
+
+// ---------------------------------------------------------
+// AI Search Agent Types (Find Invoice & Financial Intel)
+// ---------------------------------------------------------
+export interface AISearchInvoiceItem {
+  id: number
+  invoice_number?: string | null
+  user_id?: number | null
+  vendor_name: string
+  amount: number
+  due_date: string
+  status: string
+  vendor_email?: string | null
+  matched_ledger_id?: number | null
+  reasoning?: string | null
+  resolution_notes?: string | null
+  created_at?: string | null
+}
+
+export interface AISearchTransactionItem {
+  id: number
+  reference_id?: string | null
+  user_id?: number | null
+  transaction_date: string
+  received_amount: number
+  description: string
+  is_matched: boolean
+  matched_invoice_id?: number | null
+}
+
+export interface AISearchSummary {
+  total_invoices: number
+  total_amount: number
+  paid_amount: number
+  pending_amount: number
+  exception_amount: number
+  rejected_amount: number
+  all_approved: boolean
+  approved_count: number
+  pending_count: number
+  exception_count: number
+  rejected_count: number
+  has_matching_invoice: boolean
+  has_exceptions_or_flags: boolean
+}
+
+export interface AISearchQueryResponse {
+  query: string
+  ai_answer: string
+  intent: string
+  extracted_entities: {
+    vendor_name?: string | null
+    target_date?: string | null
+    amount?: number | null
+    status?: string | null
+    detected_language?: string
+  }
+  summary: AISearchSummary
+  invoices: AISearchInvoiceItem[]
+  matched_transactions: AISearchTransactionItem[]
+  suggested_followups: string[]
+}
+
+// ---------------------------------------------------------
+// Native Authentication & User Profile Types
+// ---------------------------------------------------------
+export interface AuthUser {
+  id: number
+  email: string
+  full_name: string
+  country: string
+  auth_provider: string
+  role: string
+  current_plan_id?: string
+  organization_id?: number | null
+  organization_name?: string | null
+  company_id?: number | null
+  avatar_url?: string | null
+  created_at: string
+}
+
+export interface AuthResponse {
+  access_token: string
+  token_type: string
+  user: AuthUser
+}
+
+export interface LoginPayload {
+  email: string
+  password: string
+}
+
+export interface MemberLoginPayload {
+  organization_id: string
+  email: string
+  password: string
+}
+
+export interface RegisterPayload {
+  email: string
+  password: string
+  full_name: string
+  country: string
+  plan_id?: string
+  organization_name?: string
+}
+
+export interface OAuthPayload {
+  provider: 'google' | 'github'
+  email: string
+  full_name: string
+  country?: string
+  avatar_url?: string
+}
+
+// ---------------------------------------------------------
+// Alerts & Issue Tracking Types (48h Escalation & CSV Email)
+// ---------------------------------------------------------
+export interface AlertIssueItem {
+  id: number
+  invoice_id: number
+  invoice_number?: string | null
+  user_id?: number | null
+  vendor_name: string
+  amount: number
+  due_date: string
+  status: string
+  issue_description: string
+  created_at: string
+  hours_open: number
+  is_overdue_48h: boolean
+  escalated_48h: boolean
+  vendor_email?: string | null
+  matched_ledger_id?: number | null
+}
+
+export interface AlertIssueListResponse {
+  total_issues: number
+  open_count: number
+  overdue_48h_count: number
+  resolved_count: number
+  total_at_risk_amount: number
+  issues: AlertIssueItem[]
+}
+
+export interface SendAlertReportPayload {
+  recipient_email: string
+  include_resolved?: boolean
+}
+
+export interface SendAlertReportResponse {
+  success: boolean
+  message: string
+  total_issues_reported: number
+  recipient_email: string
+  csv_filename: string
+  csv_content: string
+}
+
+// ---------------------------------------------------------
+// Payment & Invoice Generation Reminders Types
+// ---------------------------------------------------------
+export interface ReminderItem {
+  id: number
+  user_id?: number | null
+  user_email: string
+  title: string
+  category: 'payment_due' | 'invoice_generation' | 'audit' | 'custom' | string
+  vendor_name?: string | null
+  invoice_id?: number | null
+  amount?: number | null
+  remind_date: string
+  frequency: 'once' | 'daily' | 'every_48h' | 'weekly' | string
+  status: 'active' | 'completed' | 'snoozed' | string
+  notes?: string | null
+  last_sent_at?: string | null
+  created_at: string
+}
+
+export interface ReminderCreatePayload {
+  title: string
+  category?: string
+  vendor_name?: string
+  invoice_id?: number
+  amount?: number
+  remind_date: string
+  frequency?: string
+  notes?: string
+  user_email?: string
+}
+
+export interface ReminderUpdatePayload {
+  title?: string
+  category?: string
+  status?: string
+  remind_date?: string
+  frequency?: string
+  notes?: string
+}
+
+// ---------------------------------------------------------
+// Razorpay Subscription & Usage Tracking Types
+// ---------------------------------------------------------
+export interface PlanFeatures {
+  ai_reconciliation: boolean
+  duplicate_review: boolean
+  merge_invoice: boolean
+  alert_system: boolean
+  email_service: boolean
+  ai_split: boolean
+  auto_ingestion: boolean
+  multi_company?: boolean
+  rbac?: boolean
+  custom_roles?: boolean
+  audit_logs?: boolean
+  api_keys?: boolean
+  webhooks?: boolean
+}
+
+export interface PlanDetail {
+  id: 'trial' | 'starter' | 'pro' | 'business' | 'enterprise' | string
+  name: string
+  tagline: string
+  price_usd: number
+  price_inr: number
+  invoice_limit: number
+  duration_days: number
+  popular?: boolean
+  features: PlanFeatures
+  description: string
+}
+
+export interface BillingStatusResponse {
+  user_id: number
+  email: string
+  full_name: string
+  current_plan_id: 'trial' | 'starter' | 'pro' | 'business' | 'enterprise' | string
+  plan_name: string
+  subscription_status: 'trialing' | 'active' | 'halted' | 'cancelled' | 'expired' | string
+  is_trial: boolean
+  trial_days_remaining?: number | null
+  trial_hours_remaining?: number | null
+  trial_ends_at?: string | null
+  billing_cycle_start?: string | null
+  billing_cycle_end?: string | null
+  invoices_processed_count: number
+  invoices_limit: number
+  invoices_remaining: number
+  usage_percentage: number
+  is_limit_reached: boolean
+  features: PlanFeatures
+  razorpay_customer_id?: string | null
+  razorpay_subscription_id?: string | null
+}
+
+export interface BillingSubscribeRequest {
+  plan_id: string
+  return_url?: string
+}
+
+export interface BillingSubscribeResponse {
+  status: string
+  payment_link_id: string
+  payment_url: string
+  plan_id: string
+  plan_name: string
+  amount_usd: number
+  amount_inr: number
+  amount_paise: number
+  currency: string
+  key_id: string
+  customer: {
+    id: string
+    name: string
+    email: string
+  }
+  callback_url: string
+}
+
+export interface SubscriptionHistoryItem {
+  id: number
+  plan_id: string
+  plan_name: string
+  amount_usd: number
+  amount_inr: number
+  currency: string
+  status: string
+  payment_reference: string
+  payment_method: string
+  invoices_processed_count: number
+  invoices_limit: number
+  billing_cycle_start: string
+  billing_cycle_end: string
+  created_at: string
+  receipt_url?: string | null
+}
+
+export interface SubscriptionHistoryResponse {
+  items: SubscriptionHistoryItem[]
+  total_count: number
+}
+
+export interface SupportTicketItem {
+  id: number
+  ticket_number: string
+  user_id: number
+  user_email: string
+  subject: string
+  category: string
+  priority: 'low' | 'medium' | 'high' | 'critical' | string
+  message: string
+  attachment_filename?: string | null
+  attachment_url?: string | null
+  status: 'open' | 'in_progress' | 'resolved' | 'closed' | string
+  expected_sla_hours: number
+  sla_deadline: string
+  ai_response?: string | null
+  human_notes?: string | null
+  created_at: string
+  updated_at: string
+  time_remaining_hours?: number | null
+  sla_status?: 'within_sla' | 'approaching_sla' | 'breached' | 'resolved' | string | null
+}
+
+export interface SupportTicketListResponse {
+  items: SupportTicketItem[]
+  total_count: number
+  open_count: number
+  sla_24h_count: number
+  sla_48h_count: number
+}
+
+export interface SupportChatRequest {
+  query: string
+  category?: string
+  conversation_id?: string
+}
+
+export interface SupportChatResponse {
+  query: string
+  in_scope: boolean
+  answer: string
+  confidence: number
+  suggested_followups: string[]
+  reference_docs: string[]
+  timestamp: string
+}
+
+// ============================================================================
+// Multi-Company, Team, RBAC & Stripe Types
+// ============================================================================
+
+export interface Company {
+  id: number
+  organization_id: number
+  name: string
+  legal_name?: string | null
+  tax_id?: string | null
+  currency: string
+  country: string
+  fiscal_year_start: string
+  is_active: boolean
+  is_default: boolean
+  created_at: string
+}
+
+export interface CompanyCreatePayload {
+  name: string
+  legal_name?: string
+  tax_id?: string
+  currency?: string
+  country?: string
+  fiscal_year_start?: string
+}
+
+export interface CompanyListResponse {
+  items: Company[]
+  total_count: number
+  active_company_id?: number | null
+  max_companies: number
+}
+
+export interface TeamMember {
+  id: number
+  user_id: number
+  full_name: string
+  email: string
+  role_id: number
+  role_code: string
+  role_name: string
+  company_ids: number[]
+  company_names: string[]
+  is_active: boolean
+  joined_at: string
+}
+
+export interface TeamMemberListResponse {
+  items: TeamMember[]
+  total_count: number
+  max_seats: number
+}
+
+export interface TeamInvitePayload {
+  email: string
+  role_id: number
+  company_ids: number[]
+}
+
+export interface TeamInviteResponse {
+  id: number
+  email: string
+  token: string
+  role_id: number
+  company_ids: number[]
+  expires_at: string
+  invite_url: string
+}
+
+export interface Role {
+  id: number
+  name: string
+  code: string
+  description?: string | null
+  is_system: boolean
+  permissions: string[]
+}
+
+export interface RoleListResponse {
+  items: Role[]
+  total_count: number
+}
+
+export interface RoleCreatePayload {
+  name: string
+  description?: string
+  permissions: string[]
+}
+
+export interface Permission {
+  key: string
+  description: string
+  category: string
+}
+
+export interface PermissionListResponse {
+  items: Permission[]
+}
+
+export interface AuditLogItem {
+  id: number
+  organization_id?: number | null
+  company_id?: number | null
+  user_id?: number | null
+  user_email?: string | null
+  action: string
+  resource_type: string
+  resource_id?: string | null
+  details?: string | null
+  ip_address?: string | null
+  created_at: string
+}
+
+export interface AuditLogListResponse {
+  items: AuditLogItem[]
+  total_count: number
+}
+
+export interface ApiKeyItem {
+  id: number
+  name: string
+  key_prefix: string
+  scopes: string
+  is_active: boolean
+  created_at: string
+  last_used_at?: string | null
+  token?: string
+}
+
+export interface WebhookItem {
+  id: number
+  url: string
+  secret: string
+  events: string
+  is_active: boolean
+  created_at: string
+}
+
+export interface StripeCheckoutSessionRequest {
+  plan_id: string
+  success_url?: string
+  cancel_url?: string
+}
+
+export interface StripeCheckoutSessionResponse {
+  status: string
+  session_id: string
+  checkout_url: string
+  customer_id: string
+  plan_id: string
+  plan_name: string
+  amount_usd: number
+  currency: string
+  publishable_key: string
+}
+
+export interface StripePortalSessionResponse {
+  status: string
+  portal_url: string
+  customer_id: string
+}
+
+export interface CashFlowForecastPoint {
+  date: string
+  day_offset: number
+  starting_balance: number
+  projected_inflows: number
+  projected_outflows: number
+  net_cash_flow: number
+  projected_balance: number
+  conservative_balance: number
+  optimistic_balance: number
+}
+
+export interface CashFlowAgingBucket {
+  bucket: string
+  amount: number
+  count: number
+  percentage: number
+}
+
+export interface CashFlowAnomaly {
+  id: string
+  severity: 'critical' | 'warning' | 'info' | 'success'
+  title: string
+  description: string
+  impact_amount?: number | null
+  recommended_action: string
+  action_type?: string | null
+}
+
+export interface CashFlowCategoryBreakdown {
+  category: string
+  inflow: number
+  outflow: number
+  net: number
+}
+
+export interface CashFlowMetrics {
+  current_cash_balance: number
+  total_inflows_30d: number
+  total_outflows_30d: number
+  net_cash_flow_30d: number
+  monthly_burn_rate: number
+  runway_months?: number | null
+  runway_days?: number | null
+  is_runway_infinite: boolean
+  safety_reserve_threshold: number
+  days_to_safety_breach?: number | null
+  dso_days: number
+  dpo_days: number
+  pending_invoices_count: number
+  pending_invoices_amount: number
+  overdue_invoices_count: number
+  overdue_invoices_amount: number
+}
+
+export interface CashFlowAnalyticsResponse {
+  company_id?: number | null
+  company_name?: string | null
+  currency: string
+  as_of_date: string
+  forecast_days: number
+  metrics: CashFlowMetrics
+  forecast: CashFlowForecastPoint[]
+  ar_aging: CashFlowAgingBucket[]
+  ap_aging: CashFlowAgingBucket[]
+  category_breakdown: CashFlowCategoryBreakdown[]
+  anomalies: CashFlowAnomaly[]
+}
