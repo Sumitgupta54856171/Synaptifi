@@ -19,7 +19,6 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { toast } from '@/components/ui/sonner'
 import {
-  ResponsiveContainer,
   AreaChart,
   Area,
   PieChart,
@@ -28,8 +27,13 @@ import {
   XAxis,
   YAxis,
   CartesianGrid,
-  Tooltip,
 } from 'recharts'
+import {
+  ChartContainer,
+  ChartTooltip,
+  ChartTooltipContent,
+  type ChartConfig,
+} from '@/components/ui/chart'
 import {
   CheckCircle2,
   AlertTriangle,
@@ -64,19 +68,50 @@ const STATUS_COLORS: Record<string, string> = {
   rejected: '#64748b',  // Slate 500
 }
 
+const monthlyChartConfig = {
+  total: {
+    label: 'Invoiced',
+    color: '#4f46e5',
+  },
+  reconciled: {
+    label: 'Reconciled',
+    color: '#10b981',
+  },
+} satisfies ChartConfig
+
+const statusPieConfig = {
+  paid: {
+    label: 'Paid',
+    color: STATUS_COLORS.paid,
+  },
+  pending: {
+    label: 'Pending',
+    color: STATUS_COLORS.pending,
+  },
+  exception_human_review: {
+    label: 'Review Needed',
+    color: STATUS_COLORS.exception_human_review,
+  },
+  rejected: {
+    label: 'Rejected',
+    color: STATUS_COLORS.rejected,
+  },
+} satisfies ChartConfig
+
 export function DashboardPage() {
   const [stats, setStats] = useState<DashboardStats | null>(null)
   const [invoices, setInvoices] = useState<Invoice[]>([])
   const [exceptions, setExceptions] = useState<Invoice[]>([])
   const [emailConfig, setEmailConfig] = useState<EmailConfigStatus | null>(null)
   const [loading, setLoading] = useState(true)
+  const [selectedStatus, setSelectedStatus] = useState<string | null>(null)
 
   const loadDashboardData = useCallback(async () => {
     setLoading(true)
     try {
       const [statsData, invoicesData, exceptionsData, emailData] = await Promise.all([
         fetchStats(),
-        fetchInvoices(undefined, 1000),
+        fetchInvoices(undefined, 5000),
         fetchExceptions(),
         fetchEmailStatus().catch(() => null),
       ])
@@ -115,14 +150,21 @@ export function DashboardPage() {
     }).format(val)
   }
 
-  // Aggregate monthly invoice data for the timeline trend chart
+  // Direct metrics derived from authoritative stats API with active invoices fallback
+  const totalInvoices = stats?.total_invoices ?? (invoices?.length || 0)
+  const totalInvoiceAmount = stats?.total_invoice_amount ?? (invoices ? invoices.reduce((sum, inv) => sum + (inv.amount || 0), 0) : 0)
+  const paidInvoices = stats?.paid_count ?? (invoices ? invoices.filter((i) => i.status === 'paid').length : 0)
+  const pendingInvoices = stats?.pending_count ?? (invoices ? invoices.filter((i) => i.status === 'pending').length : 0)
+  const rejectedInvoices = stats?.rejected_count ?? (invoices ? invoices.filter((i) => i.status === 'rejected').length : 0)
+  // Exception invoices: direct from stats or total count minus paid invoices (and pending/rejected)
+  const exceptionInvoices = stats?.exception_count ?? Math.max(0, totalInvoices - paidInvoices - pendingInvoices - rejectedInvoices)
+  // Reconciled percentage
+  const reconciliationRate = stats?.reconciliation_rate_percent ?? (totalInvoices > 0 ? (paidInvoices / totalInvoices) * 100 : 0)
+
+  // Aggregate monthly invoice data for the timeline trend chart (clean empty state for new users)
   const monthlyChartData = useMemo(() => {
     if (!invoices || invoices.length === 0) {
-      return [
-        { month: 'Aug 2026', total: 42000, reconciled: 38000, pending: 4000 },
-        { month: 'Sep 2026', total: 68000, reconciled: 54000, pending: 14000 },
-        { month: 'Oct 2026', total: 55000, reconciled: 49000, pending: 6000 },
-      ]
+      return []
     }
 
     const monthMap: Record<string, { total: number; reconciled: number; pending: number }> = {}
@@ -159,21 +201,18 @@ export function DashboardPage() {
       pending: Math.round(data.pending),
     }))
 
-    return chartItems.length > 0 ? chartItems.slice(-6) : [
-      { month: 'Current Period', total: stats?.total_invoice_amount || 0, reconciled: 0, pending: stats?.total_invoice_amount || 0 },
-    ]
-  }, [invoices, stats])
+    return chartItems.length > 0 ? chartItems.slice(-6) : []
+  }, [invoices])
 
-  // Donut chart status breakdown data
+  // Donut chart status breakdown data with correct keys and 'Paid' label matching legend
   const statusPieData = useMemo(() => {
-    if (!stats) return []
     return [
-      { name: 'Auto-Reconciled', value: stats.paid_count, color: STATUS_COLORS.paid },
-      { name: 'Pending Matching', value: stats.pending_count, color: STATUS_COLORS.pending },
-      { name: 'Review Exceptions', value: stats.exception_count, color: STATUS_COLORS.exception_human_review },
-      { name: 'Rejected / Disputed', value: stats.rejected_count, color: STATUS_COLORS.rejected },
+      { key: 'paid', name: 'Paid', value: paidInvoices, color: STATUS_COLORS.paid },
+      { key: 'pending', name: 'Pending', value: pendingInvoices, color: STATUS_COLORS.pending },
+      { key: 'exception_human_review', name: 'Exceptions', value: exceptionInvoices, color: STATUS_COLORS.exception_human_review },
+      { key: 'rejected', name: 'Rejected', value: rejectedInvoices, color: STATUS_COLORS.rejected },
     ].filter((item) => item.value > 0)
-  }, [stats])
+  }, [paidInvoices, pendingInvoices, exceptionInvoices, rejectedInvoices])
 
   // Top 5 Vendors by Volume
   const topVendorsData = useMemo(() => {
@@ -290,10 +329,10 @@ export function DashboardPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold tracking-tight text-foreground">
-              {loading ? '—' : formatCurrency(stats?.total_invoice_amount ?? 0)}
+              {loading ? '—' : formatCurrency(totalInvoiceAmount)}
             </div>
             <div className="flex items-center justify-between mt-1 text-xs text-muted-foreground">
-              <span>{stats?.total_invoices ?? 0} Invoices Tracked</span>
+              <span>{totalInvoices} Invoices Tracked</span>
               <span className="text-emerald-600 font-medium flex items-center gap-0.5">
                 <ArrowUpRight className="h-3 w-3" /> Active
               </span>
@@ -313,10 +352,10 @@ export function DashboardPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold tracking-tight text-emerald-600 dark:text-emerald-400">
-              {loading ? '—' : `${(stats?.reconciliation_rate_percent ?? 0).toFixed(1)}%`}
+              {loading ? '—' : `${reconciliationRate.toFixed(1)}%`}
             </div>
             <div className="flex items-center justify-between mt-1 text-xs text-muted-foreground">
-              <span>{stats?.paid_count ?? 0} Auto-reconciled</span>
+              <span>{paidInvoices} Reconciled & Paid</span>
               <span className="font-semibold text-foreground">
                 {stats ? formatCurrency(stats.total_ledger_amount) : '$0'}
               </span>
@@ -336,7 +375,7 @@ export function DashboardPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold tracking-tight text-amber-600 dark:text-amber-400">
-              {loading ? '—' : stats?.pending_count ?? 0}
+              {loading ? '—' : pendingInvoices}
             </div>
             <div className="flex items-center justify-between mt-1 text-xs text-muted-foreground">
               <span>Ready for AI processing</span>
@@ -359,7 +398,7 @@ export function DashboardPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold tracking-tight text-rose-600 dark:text-rose-400">
-              {loading ? '—' : stats?.exception_count ?? 0}
+              {loading ? '—' : exceptionInvoices}
             </div>
             <div className="flex items-center justify-between mt-1 text-xs text-muted-foreground">
               <span>Partial / Discrepancy</span>
@@ -397,123 +436,276 @@ export function DashboardPage() {
             </div>
           </CardHeader>
           <CardContent className="pt-4">
-            <div className="h-[280px] w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={monthlyChartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="colorTotal" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#4f46e5" stopOpacity={0.4} />
-                      <stop offset="95%" stopColor="#4f46e5" stopOpacity={0.0} />
-                    </linearGradient>
-                    <linearGradient id="colorReconciled" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#10b981" stopOpacity={0.4} />
-                      <stop offset="95%" stopColor="#10b981" stopOpacity={0.0} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-border/40" />
-                  <XAxis dataKey="month" tick={{ fontSize: 11 }} stroke="currentColor" className="text-muted-foreground" />
-                  <YAxis
-                    tick={{ fontSize: 11 }}
-                    stroke="currentColor"
-                    className="text-muted-foreground"
-                    tickFormatter={(val) => `$${val >= 1000 ? `${(val / 1000).toFixed(0)}k` : val}`}
-                  />
-                  <Tooltip
-                    formatter={(val: any) => [`$${Number(val || 0).toLocaleString()}`, '']}
-                    contentStyle={{
-                      backgroundColor: 'var(--card)',
-                      borderColor: 'var(--border)',
-                      borderRadius: '0.75rem',
-                      fontSize: '12px',
-                    }}
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="total"
-                    name="Invoiced"
-                    stroke="#4f46e5"
-                    strokeWidth={2}
-                    fillOpacity={1}
-                    fill="url(#colorTotal)"
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="reconciled"
-                    name="Reconciled"
-                    stroke="#10b981"
-                    strokeWidth={2}
-                    fillOpacity={1}
-                    fill="url(#colorReconciled)"
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
+            {monthlyChartData.length === 0 ? (
+              <div className="h-[280px] w-full flex flex-col items-center justify-center text-center p-6 border border-dashed border-border/60 rounded-xl bg-muted/10">
+                <div className="p-3 rounded-full bg-muted text-muted-foreground mb-3">
+                  <Activity className="h-6 w-6" />
+                </div>
+                <h4 className="text-sm font-semibold text-foreground mb-1">No Financial Data Available</h4>
+                <p className="text-xs text-muted-foreground max-w-sm mb-4">
+                  No invoice or payment volume recorded yet. Create or import your first invoice to view monthly volume and reconciliation trajectories.
+                </p>
+                <Link to="/invoices">
+                  <Button size="sm" variant="outline" className="text-xs h-8 gap-1.5 border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-300">
+                    <FileText className="h-3.5 w-3.5" />
+                    <span>Create Invoice</span>
+                  </Button>
+                </Link>
+              </div>
+            ) : (
+              <div className="h-[280px] w-full">
+                <ChartContainer config={monthlyChartConfig} className="h-full w-full aspect-auto">
+                  <AreaChart data={monthlyChartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="colorTotal" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#4f46e5" stopOpacity={0.4} />
+                        <stop offset="95%" stopColor="#4f46e5" stopOpacity={0.0} />
+                      </linearGradient>
+                      <linearGradient id="colorReconciled" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#10b981" stopOpacity={0.4} />
+                        <stop offset="95%" stopColor="#10b981" stopOpacity={0.0} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-border/40" />
+                    <XAxis dataKey="month" tick={{ fontSize: 11 }} stroke="currentColor" className="text-muted-foreground" />
+                    <YAxis
+                      tick={{ fontSize: 11 }}
+                      stroke="currentColor"
+                      className="text-muted-foreground"
+                      tickFormatter={(val) => `$${val >= 1000 ? `${(val / 1000).toFixed(0)}k` : val}`}
+                    />
+                    <ChartTooltip
+                      content={
+                        <ChartTooltipContent
+                          formatter={(value, name) => (
+                            <div className="flex min-w-[120px] items-center justify-between gap-2">
+                              <span className="text-muted-foreground">
+                                {monthlyChartConfig[name as keyof typeof monthlyChartConfig]?.label || name}:
+                              </span>
+                              <span className="font-mono font-medium">${Number(value || 0).toLocaleString()}</span>
+                            </div>
+                          )}
+                        />
+                      }
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="total"
+                      name="total"
+                      stroke="#4f46e5"
+                      strokeWidth={2}
+                      fillOpacity={1}
+                      fill="url(#colorTotal)"
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="reconciled"
+                      name="reconciled"
+                      stroke="#10b981"
+                      strokeWidth={2}
+                      fillOpacity={1}
+                      fill="url(#colorReconciled)"
+                    />
+                  </AreaChart>
+                </ChartContainer>
+              </div>
+            )}
           </CardContent>
         </Card>
 
         {/* Chart B: Portfolio Status Breakdown (Donut Chart) */}
         <Card className="shadow-xs border-border/80 bg-card text-card-foreground flex flex-col">
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-bold flex items-center gap-2">
-              <TrendingUp className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-              Invoice Status Distribution
-            </CardTitle>
+            <div className="flex items-center justify-between">
+              <CardTitle className="text-sm font-bold flex items-center gap-2">
+                <TrendingUp className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                Invoice Status Distribution
+              </CardTitle>
+              {selectedStatus && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedStatus(null)}
+                  className="text-[11px] text-muted-foreground hover:text-foreground font-medium underline"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
             <CardDescription className="text-xs">
               Autonomous matching & settlement health
             </CardDescription>
           </CardHeader>
           <CardContent className="pt-2 flex-1 flex flex-col justify-between">
-            <div className="h-[200px] w-full relative flex items-center justify-center">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={statusPieData}
-                    cx="50%"
-                    cy="50%"
-                    innerRadius={55}
-                    outerRadius={80}
-                    paddingAngle={4}
-                    dataKey="value"
-                  >
-                    {statusPieData.map((entry, index) => (
-                      <Cell key={`cell-${index}`} fill={entry.color} />
-                    ))}
-                  </Pie>
-                  <Tooltip
-                    formatter={(value: any, name: any) => [`${value} invoices`, name]}
-                    contentStyle={{
-                      backgroundColor: 'var(--card)',
-                      borderColor: 'var(--border)',
-                      borderRadius: '0.5rem',
-                      fontSize: '11px',
-                    }}
-                  />
-                </PieChart>
-              </ResponsiveContainer>
-              <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                <span className="text-2xl font-extrabold text-foreground">{stats?.total_invoices ?? 0}</span>
-                <span className="text-[10px] text-muted-foreground uppercase tracking-wider font-semibold">Invoices</span>
+            {totalInvoices === 0 || statusPieData.length === 0 ? (
+              <div className="h-[200px] w-full flex flex-col items-center justify-center">
+                <div className="h-32 w-32 rounded-full border-4 border-dashed border-border/60 flex flex-col items-center justify-center text-center p-2 bg-muted/10">
+                  <span className="text-2xl font-extrabold text-muted-foreground">0</span>
+                  <span className="text-[10px] text-muted-foreground font-semibold uppercase tracking-wider">No Data</span>
+                </div>
+                <p className="text-xs text-muted-foreground mt-3">No invoices recorded yet</p>
               </div>
-            </div>
+            ) : (
+              <div className="h-[200px] w-full relative flex items-center justify-center">
+                <ChartContainer config={statusPieConfig} className="h-full w-full aspect-auto">
+                  <PieChart>
+                    <Pie
+                      data={statusPieData}
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={55}
+                      outerRadius={80}
+                      paddingAngle={4}
+                      dataKey="value"
+                      nameKey="name"
+                      onClick={(entry: any) => {
+                        const clickedKey = entry?.key || entry?.payload?.key
+                        if (clickedKey) {
+                          setSelectedStatus((prev) => (prev === clickedKey ? null : clickedKey))
+                        }
+                      }}
+                      className="cursor-pointer"
+                    >
+                      {statusPieData.map((entry) => (
+                        <Cell
+                          key={`cell-${entry.key}`}
+                          fill={entry.color}
+                          stroke={selectedStatus === entry.key ? 'var(--foreground)' : 'transparent'}
+                          strokeWidth={selectedStatus === entry.key ? 2.5 : 0}
+                          className="cursor-pointer transition-all hover:opacity-85"
+                        />
+                      ))}
+                    </Pie>
+                    <ChartTooltip
+                      content={
+                        <ChartTooltipContent
+                          formatter={(value, name) => (
+                            <div className="flex items-center gap-1.5 font-medium">
+                              <span>{name}:</span>
+                              <span className="font-mono">{value} invoice(s)</span>
+                            </div>
+                          )}
+                        />
+                      }
+                    />
+                  </PieChart>
+                </ChartContainer>
+                {/* Center of Circle Display: Interactive with clicked slice status count & label */}
+                <div
+                  className="absolute inset-0 flex flex-col items-center justify-center cursor-pointer select-none"
+                  onClick={() => setSelectedStatus(null)}
+                  title={selectedStatus ? 'Click to show total invoices' : 'Click slice or legend to view count'}
+                >
+                  {selectedStatus === 'paid' ? (
+                    <>
+                      <span className="text-2xl sm:text-3xl font-extrabold text-emerald-600 dark:text-emerald-400">
+                        {paidInvoices}
+                      </span>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                        Paid
+                      </span>
+                      <span className="text-[8px] text-muted-foreground mt-0.5">Click to Reset</span>
+                    </>
+                  ) : selectedStatus === 'pending' ? (
+                    <>
+                      <span className="text-2xl sm:text-3xl font-extrabold text-amber-600 dark:text-amber-400">
+                        {pendingInvoices}
+                      </span>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                        Pending
+                      </span>
+                      <span className="text-[8px] text-muted-foreground mt-0.5">Click to Reset</span>
+                    </>
+                  ) : selectedStatus === 'exception_human_review' ? (
+                    <>
+                      <span className="text-2xl sm:text-3xl font-extrabold text-rose-600 dark:text-rose-400">
+                        {exceptionInvoices}
+                      </span>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400">
+                        Exceptions
+                      </span>
+                      <span className="text-[8px] text-muted-foreground mt-0.5">Click to Reset</span>
+                    </>
+                  ) : selectedStatus === 'rejected' ? (
+                    <>
+                      <span className="text-2xl sm:text-3xl font-extrabold text-slate-600 dark:text-slate-400">
+                        {rejectedInvoices}
+                      </span>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                        Rejected
+                      </span>
+                      <span className="text-[8px] text-muted-foreground mt-0.5">Click to Reset</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="text-2xl sm:text-3xl font-extrabold text-foreground">
+                        {totalInvoices}
+                      </span>
+                      <span className="text-[10px] text-muted-foreground uppercase tracking-wider font-semibold">
+                        {totalInvoices === 1 ? 'Invoice' : 'Invoices'}
+                      </span>
+                      {totalInvoices > 0 && (
+                        <span className="text-[8px] text-muted-foreground/70 mt-0.5">Click slice</span>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
 
-            {/* Legend badges */}
+            {/* Interactive Legend badges */}
             <div className="grid grid-cols-2 gap-2 pt-3 border-t border-border/50 text-xs">
-              <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSelectedStatus((prev) => (prev === 'paid' ? null : 'paid'))}
+                className={`flex items-center gap-1.5 p-1.5 rounded-lg text-left transition-all cursor-pointer ${
+                  selectedStatus === 'paid'
+                    ? 'bg-emerald-500/15 ring-1 ring-emerald-500/40 text-foreground font-semibold'
+                    : 'hover:bg-muted/60 text-muted-foreground'
+                }`}
+                title="Click to view Paid invoices inside circle"
+              >
                 <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 shrink-0" />
-                <span className="text-muted-foreground truncate">Paid ({stats?.paid_count ?? 0})</span>
-              </div>
-              <div className="flex items-center gap-1.5">
+                <span className="truncate">Paid ({paidInvoices})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedStatus((prev) => (prev === 'pending' ? null : 'pending'))}
+                className={`flex items-center gap-1.5 p-1.5 rounded-lg text-left transition-all cursor-pointer ${
+                  selectedStatus === 'pending'
+                    ? 'bg-amber-500/15 ring-1 ring-amber-500/40 text-foreground font-semibold'
+                    : 'hover:bg-muted/60 text-muted-foreground'
+                }`}
+                title="Click to view Pending invoices inside circle"
+              >
                 <span className="h-2.5 w-2.5 rounded-full bg-amber-500 shrink-0" />
-                <span className="text-muted-foreground truncate">Pending ({stats?.pending_count ?? 0})</span>
-              </div>
-              <div className="flex items-center gap-1.5">
+                <span className="truncate">Pending ({pendingInvoices})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedStatus((prev) => (prev === 'exception_human_review' ? null : 'exception_human_review'))}
+                className={`flex items-center gap-1.5 p-1.5 rounded-lg text-left transition-all cursor-pointer ${
+                  selectedStatus === 'exception_human_review'
+                    ? 'bg-rose-500/15 ring-1 ring-rose-500/40 text-foreground font-semibold'
+                    : 'hover:bg-muted/60 text-muted-foreground'
+                }`}
+                title="Click to view Exceptions inside circle"
+              >
                 <span className="h-2.5 w-2.5 rounded-full bg-rose-500 shrink-0" />
-                <span className="text-muted-foreground truncate">Exceptions ({stats?.exception_count ?? 0})</span>
-              </div>
-              <div className="flex items-center gap-1.5">
+                <span className="truncate">Exceptions ({exceptionInvoices})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedStatus((prev) => (prev === 'rejected' ? null : 'rejected'))}
+                className={`flex items-center gap-1.5 p-1.5 rounded-lg text-left transition-all cursor-pointer ${
+                  selectedStatus === 'rejected'
+                    ? 'bg-slate-500/15 ring-1 ring-slate-500/40 text-foreground font-semibold'
+                    : 'hover:bg-muted/60 text-muted-foreground'
+                }`}
+                title="Click to view Rejected invoices inside circle"
+              >
                 <span className="h-2.5 w-2.5 rounded-full bg-slate-500 shrink-0" />
-                <span className="text-muted-foreground truncate">Rejected ({stats?.rejected_count ?? 0})</span>
-              </div>
+                <span className="truncate">Rejected ({rejectedInvoices})</span>
+              </button>
             </div>
           </CardContent>
         </Card>
@@ -575,7 +767,7 @@ export function DashboardPage() {
                   Critical Exception Watchlist
                 </CardTitle>
                 <Badge variant="outline" className="text-[10px] border-rose-500/30 text-rose-600 dark:text-rose-400">
-                  {exceptions.length} Pending Resolution
+                  {exceptionInvoices} Pending Resolution
                 </Badge>
               </div>
               <Link to="/reconciliation">
@@ -708,7 +900,7 @@ export function DashboardPage() {
                           }
                         >
                           {item.status === 'paid'
-                            ? 'Auto-Reconciled'
+                            ? 'Paid'
                             : item.status === 'exception_human_review'
                             ? 'Review Exception'
                             : item.status === 'rejected'
@@ -749,7 +941,7 @@ export function DashboardPage() {
           </div>
           <div className="truncate">
             <p className="font-semibold text-foreground truncate">PostgreSQL Ledger</p>
-            <p className="text-[10px] text-muted-foreground truncate">{stats?.total_invoices ?? 201} Records Synced</p>
+            <p className="text-[10px] text-muted-foreground truncate">{totalInvoices} Records Synced</p>
           </div>
         </div>
 

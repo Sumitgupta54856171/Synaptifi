@@ -205,39 +205,169 @@ async def identify_vendor_from_query(db: AsyncSession, query: str, user_id: Opti
     return None
 
 
+def extract_identifiers_from_text(query: str) -> Dict[str, Any]:
+    """Extract transaction IDs, reference IDs, and invoice IDs from user query."""
+    q = query.strip()
+    result: Dict[str, Any] = {
+        "transaction_id": None,
+        "reference_id": None,
+        "invoice_number": None,
+        "is_id_query": False,
+    }
+
+    # 1. Bare number (e.g. "11", "#11", "0011")
+    bare_num_match = re.fullmatch(r"#?(\d+)", q)
+    if bare_num_match:
+        val = int(bare_num_match.group(1))
+        result["transaction_id"] = val
+        result["invoice_number"] = str(val)
+        result["is_id_query"] = True
+        return result
+
+    # 2. Explicit transaction keywords e.g. "transaction 11", "txn #11", "txn-11", "ledger 11", "deposit 11"
+    txn_match = re.search(
+        r"\b(?:txn|transaction|trans|ledger|deposit|bank\s*txn)[\s\-_]*(?:#|id\s*:?|num\s*:?|no\s*:?)?[\s\-_]*(\d+)\b",
+        q,
+        re.IGNORECASE,
+    )
+    if txn_match:
+        val = int(txn_match.group(1))
+        result["transaction_id"] = val
+        if result["invoice_number"] is None:
+            result["invoice_number"] = str(val)
+        result["is_id_query"] = True
+
+    # 3. Explicit TXN-xxxx or REF-xxxx format
+    txn_ref_match = re.search(r"\b((?:TXN|REF)-([a-zA-Z0-9_\-]+))\b", q, re.IGNORECASE)
+    if txn_ref_match:
+        result["reference_id"] = txn_ref_match.group(1)
+        suffix = txn_ref_match.group(2)
+        if suffix.isdigit() and result["transaction_id"] is None:
+            result["transaction_id"] = int(suffix)
+            if result["invoice_number"] is None:
+                result["invoice_number"] = str(int(suffix))
+        result["is_id_query"] = True
+
+    # 4. Explicit invoice pattern e.g. "invoice 11", "inv #11", "INV-2026-0011"
+    inv_match = re.search(
+        r"\b(?:inv|invoice)[\s\-_]*(?:#|id\s*:?|num\s*:?|no\s*:?)?[\s\-_]*([a-zA-Z0-9_\-]+)\b",
+        q,
+        re.IGNORECASE,
+    )
+    if inv_match:
+        result["invoice_number"] = inv_match.group(1)
+        digits_only = re.sub(r"\D", "", inv_match.group(1))
+        if digits_only and result["transaction_id"] is None:
+            result["transaction_id"] = int(digits_only)
+        result["is_id_query"] = True
+
+    # 5. Standalone #11 pattern
+    hash_match = re.search(r"#(\d+)\b", q)
+    if hash_match and result["transaction_id"] is None:
+        val = int(hash_match.group(1))
+        result["transaction_id"] = val
+        if result["invoice_number"] is None:
+            result["invoice_number"] = str(val)
+        result["is_id_query"] = True
+
+    return result
+
+
 async def execute_search_query(
     db: AsyncSession,
     vendor_name: Optional[str] = None,
     target_date: Optional[str] = None,
     amount: Optional[float] = None,
     status_filter: Optional[str] = None,
+    transaction_id: Optional[int] = None,
+    reference_id: Optional[str] = None,
+    invoice_number: Optional[str] = None,
+    clean_query: Optional[str] = None,
     user_id: Optional[int] = None,
 ) -> Tuple[List[Invoice], List[BankLedger]]:
-    """Execute dynamic SQL search across invoices and bank ledger."""
-    # Build Invoices query
-    inv_stmt = select(Invoice)
-    if user_id is not None:
-        inv_stmt = inv_stmt.where(Invoice.user_id == user_id)
-
-    if vendor_name:
-        # Match vendor name with ILIKE
-        inv_stmt = inv_stmt.where(Invoice.vendor_name.ilike(f"%{vendor_name.strip()}%"))
-
+    """Execute bidirectional dynamic SQL search across invoices and bank ledger."""
+    d_obj = None
     if target_date:
         try:
             d_obj = datetime.strptime(target_date, "%Y-%m-%d").date()
-            # Match due_date or created_at date
-            inv_stmt = inv_stmt.where(
-                or_(
-                    Invoice.due_date == d_obj,
-                    func.date(Invoice.created_at) == d_obj,
-                )
-            )
         except Exception as e:
             logger.warning("Could not filter by date %s: %s", target_date, e)
 
-    if amount is not None and amount > 0:
-        inv_stmt = inv_stmt.where(
+    # -------------------------------------------------------------
+    # 1. Search BankLedger
+    # -------------------------------------------------------------
+    ledger_records: List[BankLedger] = []
+    ldg_conditions = []
+
+    if transaction_id is not None:
+        ldg_conditions.append(BankLedger.id == transaction_id)
+        ldg_conditions.append(BankLedger.reference_id.ilike(f"%{transaction_id}%"))
+        ldg_conditions.append(BankLedger.description.ilike(f"%{transaction_id}%"))
+        ldg_conditions.append(BankLedger.matched_invoice_id == transaction_id)
+
+    if reference_id:
+        ldg_conditions.append(BankLedger.reference_id.ilike(f"%{reference_id.strip()}%"))
+
+    if vendor_name:
+        ldg_conditions.append(BankLedger.description.ilike(f"%{vendor_name.strip()}%"))
+
+    if target_date and d_obj:
+        ldg_conditions.append(BankLedger.transaction_date == d_obj)
+
+    if amount is not None and amount > 0 and transaction_id is None:
+        ldg_conditions.append(func.abs(BankLedger.received_amount - amount) <= 1.0)
+
+    # Keyword search across ledger descriptions if text query provided
+    if clean_query and transaction_id is None and not reference_id:
+        stop_words = {
+            "invoice", "payment", "kitni", "kitna", "sabhi", "approved", "fire",
+            "nahi", "check", "ledger", "status", "hai", "kya", "detail", "details",
+        }
+        tokens = [t for t in re.findall(r"\b\w{3,}\b", clean_query.lower()) if t not in stop_words]
+        for token in tokens[:3]:
+            ldg_conditions.append(BankLedger.description.ilike(f"%{token}%"))
+            ldg_conditions.append(BankLedger.reference_id.ilike(f"%{token}%"))
+
+    if ldg_conditions:
+        ldg_stmt = select(BankLedger).where(or_(*ldg_conditions))
+        if user_id is not None:
+            ldg_stmt = ldg_stmt.where(BankLedger.user_id == user_id)
+        if transaction_id is not None:
+            # Prioritize exact ID match first
+            ldg_stmt = ldg_stmt.order_by(
+                (BankLedger.id == transaction_id).desc(),
+                BankLedger.transaction_date.desc(),
+                BankLedger.id.desc(),
+            )
+        else:
+            ldg_stmt = ldg_stmt.order_by(BankLedger.transaction_date.desc(), BankLedger.id.desc())
+        ldg_stmt = ldg_stmt.limit(100)
+        ldg_res = await db.execute(ldg_stmt)
+        ledger_records = list(ldg_res.scalars().all())
+
+    # -------------------------------------------------------------
+    # 2. Search Invoices
+    # -------------------------------------------------------------
+    inv_conditions = []
+
+    if invoice_number:
+        inv_conditions.append(Invoice.invoice_number.ilike(f"%{invoice_number.strip()}%"))
+        if invoice_number.isdigit():
+            inv_conditions.append(Invoice.id == int(invoice_number))
+
+    if vendor_name:
+        inv_conditions.append(Invoice.vendor_name.ilike(f"%{vendor_name.strip()}%"))
+
+    if target_date and d_obj:
+        inv_conditions.append(
+            or_(
+                Invoice.due_date == d_obj,
+                func.date(Invoice.created_at) == d_obj,
+            )
+        )
+
+    if amount is not None and amount > 0 and transaction_id is None:
+        inv_conditions.append(
             or_(
                 Invoice.amount == amount,
                 func.abs(Invoice.amount - amount) <= 1.0,
@@ -245,39 +375,57 @@ async def execute_search_query(
         )
 
     if status_filter and status_filter.strip().lower() in ("paid", "pending", "exception_human_review", "rejected"):
-        inv_stmt = inv_stmt.where(Invoice.status == status_filter.strip().lower())
+        inv_conditions.append(Invoice.status == status_filter.strip().lower())
 
-    inv_stmt = inv_stmt.order_by(Invoice.due_date.desc(), Invoice.id.desc()).limit(100)
-    inv_res = await db.execute(inv_stmt)
-    invoices = inv_res.scalars().all()
+    # Also link invoices connected to the matched bank transactions
+    if ledger_records:
+        linked_inv_ids = [l.matched_invoice_id for l in ledger_records if l.matched_invoice_id]
+        if linked_inv_ids:
+            inv_conditions.append(Invoice.id.in_(linked_inv_ids))
+        ldg_ids = [l.id for l in ledger_records]
+        if ldg_ids:
+            inv_conditions.append(Invoice.matched_ledger_id.in_(ldg_ids))
 
-    # Build BankLedger search (linked to invoices, or matching vendor/amount)
-    matched_ledger_ids = [inv.matched_ledger_id for inv in invoices if inv.matched_ledger_id]
-
-    ledger_records: List[BankLedger] = []
-    if matched_ledger_ids:
-        ldg_stmt = select(BankLedger).where(BankLedger.id.in_(matched_ledger_ids))
+    invoices: List[Invoice] = []
+    if inv_conditions:
+        inv_stmt = select(Invoice).where(or_(*inv_conditions))
         if user_id is not None:
-            ldg_stmt = ldg_stmt.where(BankLedger.user_id == user_id)
-        ldg_res = await db.execute(ldg_stmt)
-        ledger_records.extend(ldg_res.scalars().all())
+            inv_stmt = inv_stmt.where(Invoice.user_id == user_id)
+        inv_stmt = inv_stmt.order_by(Invoice.due_date.desc(), Invoice.id.desc()).limit(100)
+        inv_res = await db.execute(inv_stmt)
+        invoices = list(inv_res.scalars().all())
 
-    # If vendor is specified, also find unmatched transactions mentioning this vendor
-    if vendor_name:
-        ldg_vendor_stmt = (
-            select(BankLedger)
-            .where(BankLedger.description.ilike(f"%{vendor_name.strip()}%"))
-        )
+    # -------------------------------------------------------------
+    # 3. Ensure Bidirectional Completeness:
+    # If invoices were found, ensure their matched bank ledger transactions are in ledger_records
+    # -------------------------------------------------------------
+    inv_matched_ldg_ids = [inv.matched_ledger_id for inv in invoices if inv.matched_ledger_id]
+    existing_ledger_ids = {l.id for l in ledger_records}
+    missing_ledger_ids = [lid for lid in inv_matched_ldg_ids if lid not in existing_ledger_ids]
+    if missing_ledger_ids:
+        missing_ldg_stmt = select(BankLedger).where(BankLedger.id.in_(missing_ledger_ids))
         if user_id is not None:
-            ldg_vendor_stmt = ldg_vendor_stmt.where(BankLedger.user_id == user_id)
-        ldg_vendor_stmt = ldg_vendor_stmt.limit(10)
-        ldg_v_res = await db.execute(ldg_vendor_stmt)
-        existing_ids = {r.id for r in ledger_records}
-        for ldg in ldg_v_res.scalars().all():
-            if ldg.id not in existing_ids:
-                ledger_records.append(ldg)
+            missing_ldg_stmt = missing_ldg_stmt.where(BankLedger.user_id == user_id)
+        missing_ldg_res = await db.execute(missing_ldg_stmt)
+        ledger_records.extend(missing_ldg_res.scalars().all())
 
-    return list(invoices), ledger_records
+    # Deduplicate ledger_records preserving order
+    seen_ldg_ids = set()
+    deduped_ledgers = []
+    for ldg in ledger_records:
+        if ldg.id not in seen_ldg_ids:
+            seen_ldg_ids.add(ldg.id)
+            deduped_ledgers.append(ldg)
+
+    # Deduplicate invoices preserving order
+    seen_inv_ids = set()
+    deduped_invoices = []
+    for inv in invoices:
+        if inv.id not in seen_inv_ids:
+            seen_inv_ids.add(inv.id)
+            deduped_invoices.append(inv)
+
+    return deduped_invoices, deduped_ledgers
 
 
 def build_deterministic_ai_response(
@@ -286,6 +434,8 @@ def build_deterministic_ai_response(
     target_date: Optional[str],
     invoices: List[Invoice],
     ledger_records: List[BankLedger],
+    transaction_id: Optional[int] = None,
+    reference_id: Optional[str] = None,
     lang: str = "hinglish",
 ) -> str:
     """Construct an articulate, detailed financial explanation directly answering all user queries."""
@@ -303,27 +453,87 @@ def build_deterministic_ai_response(
     all_approved = total_count > 0 and len(paid_invoices) == total_count
     has_fire_invoice = len(exception_invoices) > 0 or len(rejected_invoices) > 0
 
-    vendor_disp = vendor_name or (invoices[0].vendor_name if invoices else "specified vendor")
+    vendor_disp = vendor_name or (invoices[0].vendor_name if invoices else None)
     date_disp = f" ({target_date})" if target_date else ""
+
+    # Map of invoices for quick lookup
+    inv_map = {inv.id: inv for inv in invoices}
+
+    # Identify primary target transaction if queried
+    target_txn = None
+    if transaction_id is not None and ledger_records:
+        target_txn = next((l for l in ledger_records if l.id == transaction_id), None)
+        if not target_txn:
+            target_txn = next((l for l in ledger_records if l.matched_invoice_id == transaction_id), None)
+        if not target_txn:
+            target_txn = next((l for l in ledger_records if l.reference_id and str(transaction_id) in l.reference_id), None)
+        if not target_txn:
+            target_txn = ledger_records[0]
+    elif reference_id and ledger_records:
+        target_txn = next((l for l in ledger_records if l.reference_id and reference_id.lower() in l.reference_id.lower()), ledger_records[0])
+    elif ledger_records and total_count == 0:
+        target_txn = ledger_records[0]
+
+    matched_inv_for_target = None
+    if target_txn:
+        if target_txn.matched_invoice_id:
+            matched_inv_for_target = inv_map.get(target_txn.matched_invoice_id)
+        if not matched_inv_for_target:
+            matched_inv_for_target = next((i for i in invoices if i.matched_ledger_id == target_txn.id), None)
 
     if lang == "hinglish":
         lines = []
 
-        # 1. Invoice Existence ("invoice hai ya nahi")
-        if total_count == 0:
+        # -------------------------------------------------------------
+        # A. Targeted Transaction Highlight
+        # -------------------------------------------------------------
+        if target_txn:
+            lines.append(f"🏦 **Bank Ledger Transaction #{target_txn.id} Detail:**")
+            ref_str = target_txn.reference_id or f"TXN-{target_txn.id}"
+            lines.append(f"- **Transaction Reference:** `{ref_str}`")
+            lines.append(f"- **Transaction Date:** `{target_txn.transaction_date}`")
+            lines.append(f"- **Received Amount:** **${target_txn.received_amount:,.2f}**")
+            lines.append(f"- **Description / Narrative:** *{target_txn.description}*")
+            if matched_inv_for_target:
+                lines.append(
+                    f"- **Reconciliation Status:** ✅ **Reconciled / Matched to Invoice #{matched_inv_for_target.id}** "
+                    f"({matched_inv_for_target.vendor_name}, **${matched_inv_for_target.amount:,.2f}**, Status: **{matched_inv_for_target.status.upper()}**)"
+                )
+            elif target_txn.is_matched:
+                lines.append(f"- **Reconciliation Status:** ✅ **Reconciled (Matched in Ledger)**")
+            else:
+                lines.append(f"- **Reconciliation Status:** 🟡 **Available Match (Unreconciled Bank Deposit)**")
+
+            if total_count > 0 and not matched_inv_for_target:
+                lines.append(f"\n📄 **Related Invoices in Search:** Kul {total_count} matching invoice(s) mile:")
+                for inv in invoices[:3]:
+                    lines.append(f"  - **Invoice #{inv.id}** ({inv.vendor_name}, ${inv.amount:,.2f}) — Status: **{inv.status.upper()}**")
+
+            return "\n".join(lines)
+
+        elif transaction_id is not None and not ledger_records and total_count == 0:
+            lines.append(f"❌ **Bank Ledger:** Transaction ID **#{transaction_id}** database me **nahi mila**.")
+            lines.append("\n💡 **CFO Suggestion:** Kripya transaction number dobara check karein ya Ledger page par statement upload karein.")
+            return "\n".join(lines)
+
+        # -------------------------------------------------------------
+        # B. General Invoices & Payment Search
+        # -------------------------------------------------------------
+        if total_count == 0 and not ledger_records:
+            vendor_label = vendor_disp or "specified query"
             lines.append(
-                f"❌ **Invoice Existence:** **{vendor_disp}** ke liye{date_disp} koi bhi matching invoice database me **nahi mili**."
+                f"❌ **Invoice Existence:** **{vendor_label}** ke liye{date_disp} koi bhi matching invoice ya bank transaction **nahi mili**."
             )
             lines.append(
-                "\n💡 **CFO Suggestion:** Kripya vendor ka naam ya date check karein, ya Invoices page par nayi invoice upload karein."
+                "\n💡 **CFO Suggestion:** Kripya vendor ka naam, invoice number, ya transaction ID check karein."
             )
             return "\n".join(lines)
 
+        vendor_label = vendor_disp or "database records"
         lines.append(
-            f"📄 **Invoice Mili Ya Nahi:** Haan, **{vendor_disp}** ke liye kul **{total_count} invoice(s)** mili hain{date_disp}."
+            f"📄 **Invoice Records:** Haan, **{vendor_label}** ke liye kul **{total_count} invoice(s)** mili hain{date_disp}."
         )
 
-        # 2. Payment Amount ("payment kitni hai")
         lines.append(
             f"\n💰 **Payment Kitni Hai:**"
             f"\n- **Kul Payment (Total Due):** **${total_amt:,.2f}**"
@@ -334,14 +544,12 @@ def build_deterministic_ai_response(
         if exception_amt > 0:
             lines.append(f"- **Exception / Hold Amount:** **${exception_amt:,.2f}** ({len(exception_invoices)} invoice(s))")
 
-        # 3. Approval Status ("kya sabhi approved hai ya nahi")
         if all_approved:
             lines.append(
                 f"\n🟢 **Approval Status:** **Haan, sabhi {total_count} invoices fully approved aur paid hain!** "
                 f"Bank ledger transactions se 100% reconcile ho chuki hain."
             )
         else:
-            unapproved_count = len(pending_invoices) + len(exception_invoices) + len(rejected_invoices)
             lines.append(
                 f"\n⚠️ **Approval Status:** **Nahi, sabhi approved nahi hain.**"
                 f"\n- **Approved & Paid:** {len(paid_invoices)} invoice(s)"
@@ -350,53 +558,83 @@ def build_deterministic_ai_response(
             if len(exception_invoices) > 0:
                 lines.append(f"- **Action Required (Human Review):** {len(exception_invoices)} invoice(s)")
 
-        # 4. Fire Invoice / Exception check ("fire invoice hai ya nahi")
         if has_fire_invoice:
             lines.append(
-                f"\n🚨 **Fire / Discrepancy Invoices (Alert):** **Haan, {len(exception_invoices) + len(rejected_invoices)} invoice(s) me issue/discrepancy payi gayi hai!**"
+                f"\n🚨 **Fire / Discrepancy Invoices (Alert):** **Haan, {len(exception_invoices) + len(rejected_invoices)} invoice(s) me discrepancy payi gayi hai!**"
             )
-            for ex in exception_invoices:
+            for ex in exception_invoices[:3]:
                 reason = ex.reasoning or ex.resolution_notes or "Discrepancy flagged during reconciliation."
                 lines.append(f"  - **Invoice #{ex.id}** (${ex.amount:,.2f}): *{reason}*")
-            for rj in rejected_invoices:
-                lines.append(f"  - **Invoice #{rj.id}** (${rj.amount:,.2f}): **Rejected** by reviewer.")
         else:
             lines.append(
                 "\n✅ **Fire / Discrepancy Invoices:** **Koi bhi fire/exception invoice nahi hai.** "
                 "Koi discrepancy ya payment dispute flag nahi hua hai."
             )
 
-        # 5. Bank Ledger Matching Info
         if ledger_records:
             lines.append(
-                f"\n🏦 **Bank Ledger Records:** {len(ledger_records)} matching bank ledger transaction(s) mile hain:"
+                f"\n🏦 **Associated Bank Ledger Transactions ({len(ledger_records)}):**"
             )
             for ldg in ledger_records[:3]:
                 status_tag = "Matched" if ldg.is_matched else "Unmatched"
                 lines.append(
                     f"  - **Txn #{ldg.id}** on `{ldg.transaction_date}`: **${ldg.received_amount:,.2f}** ({status_tag}) — *{ldg.description}*"
                 )
-        else:
-            lines.append(
-                "\nℹ️ **Bank Ledger:** Is invoice ke matching koi bank ledger transaction abhi link nahi hua hai."
-            )
 
         return "\n".join(lines)
 
     else:
         # Professional English Synthesis
         lines = []
-        if total_count == 0:
+
+        # -------------------------------------------------------------
+        # A. Targeted Transaction Highlight
+        # -------------------------------------------------------------
+        if target_txn:
+            lines.append(f"🏦 **Bank Ledger Transaction #{target_txn.id} Intelligence:**")
+            ref_str = target_txn.reference_id or f"TXN-{target_txn.id}"
+            lines.append(f"- **Reference ID:** `{ref_str}`")
+            lines.append(f"- **Transaction Date:** `{target_txn.transaction_date}`")
+            lines.append(f"- **Settled Amount:** **${target_txn.received_amount:,.2f}**")
+            lines.append(f"- **Description / Narrative:** *{target_txn.description}*")
+            if matched_inv_for_target:
+                lines.append(
+                    f"- **Reconciliation Status:** ✅ **Reconciled with Invoice #{matched_inv_for_target.id}** "
+                    f"({matched_inv_for_target.vendor_name}, **${matched_inv_for_target.amount:,.2f}**, Status: **{matched_inv_for_target.status.upper()}**)"
+                )
+            elif target_txn.is_matched:
+                lines.append(f"- **Reconciliation Status:** ✅ **Reconciled (Matched in Ledger)**")
+            else:
+                lines.append(f"- **Reconciliation Status:** 🟡 **Available for Matching (Unallocated credit)**")
+
+            if total_count > 0 and not matched_inv_for_target:
+                lines.append(f"\n📄 **Associated Invoices ({total_count}):**")
+                for inv in invoices[:3]:
+                    lines.append(f"  - **Invoice #{inv.id}** ({inv.vendor_name}, ${inv.amount:,.2f}) — Status: **{inv.status.upper()}**")
+
+            return "\n".join(lines)
+
+        elif transaction_id is not None and not ledger_records and total_count == 0:
+            lines.append(f"❌ **Bank Ledger:** Transaction ID **#{transaction_id}** was not found in the bank ledger records.")
+            lines.append("\n💡 **CFO Recommendation:** Please check the transaction ID or upload bank statements in the Ledger section.")
+            return "\n".join(lines)
+
+        # -------------------------------------------------------------
+        # B. General Invoices & Payment Search
+        # -------------------------------------------------------------
+        if total_count == 0 and not ledger_records:
+            vendor_label = vendor_disp or "the requested criteria"
             lines.append(
-                f"❌ **Invoice Existence:** No matching invoices found for **{vendor_disp}**{date_disp}."
+                f"❌ **Invoice Records:** No matching invoices or bank transactions found for **{vendor_label}**{date_disp}."
             )
             lines.append(
-                "\n💡 **CFO Recommendation:** Please verify the vendor spelling, date format, or upload the invoice document on the Invoices page."
+                "\n💡 **CFO Recommendation:** Please verify the vendor spelling, invoice number, or upload the invoice document on the Invoices page."
             )
             return "\n".join(lines)
 
+        vendor_label = vendor_disp or "database records"
         lines.append(
-            f"📄 **Invoice Records:** Found **{total_count} invoice(s)** for **{vendor_disp}**{date_disp}."
+            f"📄 **Invoice Records:** Found **{total_count} invoice(s)** for **{vendor_label}**{date_disp}."
         )
 
         lines.append(
@@ -411,7 +649,7 @@ def build_deterministic_ai_response(
 
         if all_approved:
             lines.append(
-                f"\n🟢 **Approval Status:** **All {total_count} invoices are fully approved and reconciled with bank payments.**"
+                f"\n🟢 **Approval Status:** **All {total_count} invoices are fully approved and reconciled with bank ledger records.**"
             )
         else:
             lines.append(
@@ -423,7 +661,7 @@ def build_deterministic_ai_response(
             lines.append(
                 f"\n🚨 **Flagged Discrepancies ('Fire Invoices'):** Found **{len(exception_invoices) + len(rejected_invoices)}** flagged invoice(s) requiring intervention."
             )
-            for ex in exception_invoices:
+            for ex in exception_invoices[:3]:
                 lines.append(f"  - **Invoice #{ex.id}** (${ex.amount:,.2f}): {ex.reasoning or 'Held for human review'}")
         else:
             lines.append(
@@ -433,7 +671,8 @@ def build_deterministic_ai_response(
         if ledger_records:
             lines.append(f"\n🏦 **Associated Bank Ledger Transactions ({len(ledger_records)}):**")
             for ldg in ledger_records[:3]:
-                lines.append(f"  - **Txn #{ldg.id}** ({ldg.transaction_date}): **${ldg.received_amount:,.2f}** — {ldg.description}")
+                status_tag = "Matched" if ldg.is_matched else "Unmatched"
+                lines.append(f"  - **Txn #{ldg.id}** ({ldg.transaction_date}): **${ldg.received_amount:,.2f}** ({status_tag}) — {ldg.description}")
 
         return "\n".join(lines)
 
@@ -444,12 +683,23 @@ async def generate_ai_search_response(
     target_date: Optional[str],
     invoices: List[Invoice],
     ledger_records: List[BankLedger],
+    transaction_id: Optional[int] = None,
+    reference_id: Optional[str] = None,
     lang: str = "hinglish",
 ) -> str:
     """Synthesize response using Fireworks AI if available, with deterministic fallback."""
     llm = get_search_llm()
     if not llm:
-        return build_deterministic_ai_response(query, vendor_name, target_date, invoices, ledger_records, lang)
+        return build_deterministic_ai_response(
+            query=query,
+            vendor_name=vendor_name,
+            target_date=target_date,
+            invoices=invoices,
+            ledger_records=ledger_records,
+            transaction_id=transaction_id,
+            reference_id=reference_id,
+            lang=lang,
+        )
 
     # Format structured context for LLM
     inv_data = [
@@ -462,18 +712,20 @@ async def generate_ai_search_response(
             "reasoning": i.reasoning,
             "matched_ledger_id": i.matched_ledger_id,
         }
-        for i in invoices
+        for i in invoices[:10]
     ]
 
     ldg_data = [
         {
             "id": l.id,
+            "reference_id": l.reference_id,
             "date": str(l.transaction_date),
             "received_amount": float(l.received_amount),
             "description": l.description,
             "is_matched": l.is_matched,
+            "matched_invoice_id": l.matched_invoice_id,
         }
-        for l in ledger_records
+        for l in ledger_records[:10]
     ]
 
     total_amount = sum(float(i.amount) for i in invoices)
@@ -484,29 +736,33 @@ async def generate_ai_search_response(
 
     system_prompt = (
         "You are SynaptiFi's intelligent AI Search Agent for financial queries.\n"
-        "Your role is to clearly answer queries regarding invoices, payment amounts, approval statuses, "
+        "Your role is to clearly answer queries regarding invoices, bank ledger transactions, payment amounts, approval statuses, "
         "and flagged/exception ('fire') invoices.\n"
         "Crucial Instructions:\n"
-        "1. Directly answer: (a) If invoices exist ('invoice hai ya nahi'), (b) Total payment amount ('payment kitni hai'), "
+        "1. If a bank ledger transaction ID (e.g. Transaction #11) is searched, prominently present its date, amount, description, "
+        "and whether it is reconciled to a vendor invoice.\n"
+        "2. Directly answer: (a) If invoices exist ('invoice hai ya nahi'), (b) Total payment amount ('payment kitni hai'), "
         "(c) Approval status ('kya sabhi approved hai ya nahi'), and (d) Any fire/exception invoices ('fire invoice hai ya nahi').\n"
-        "2. If the user query is in Hindi/Hinglish, reply in articulate Hinglish with financial formatting ($ amounts in bold).\n"
-        "3. If in English, reply in professional CFO English.\n"
-        "4. Use bullet points and emojis (✅, 💰, 🟢, ⚠️, 🚨) for readability."
+        "3. If the user query is in Hindi/Hinglish, reply in articulate Hinglish with financial formatting ($ amounts in bold).\n"
+        "4. If in English, reply in professional CFO English.\n"
+        "5. Use bullet points and emojis (✅, 💰, 🟢, ⚠️, 🚨, 🏦) for readability."
     )
 
     user_prompt = (
         f"User Query: '{query}'\n\n"
         f"Context from Database:\n"
+        f"- Searched Transaction ID: {transaction_id or 'None'}\n"
         f"- Target Vendor Extracted: {vendor_name or 'All'}\n"
         f"- Target Date Extracted: {target_date or 'Any'}\n"
         f"- Total Invoices Found: {len(invoices)}\n"
-        f"- Total Amount: ${total_amount:,.2f}\n"
-        f"- Approved/Paid: {paid_count}\n"
-        f"- Pending: {pending_count}\n"
-        f"- Exceptions: {exception_count}\n"
+        f"- Total Invoiced Amount: ${total_amount:,.2f}\n"
+        f"- Approved/Paid Count: {paid_count}\n"
+        f"- Pending Count: {pending_count}\n"
+        f"- Exceptions Count: {exception_count}\n"
         f"- All Approved: {all_approved}\n"
+        f"- Total Bank Ledger Records Found: {len(ledger_records)}\n"
         f"- Invoices Detail: {json.dumps(inv_data, indent=2)}\n"
-        f"- Linked Bank Ledger: {json.dumps(ldg_data, indent=2)}\n\n"
+        f"- Bank Ledger Detail: {json.dumps(ldg_data, indent=2)}\n\n"
         "Please provide the complete, authoritative response to the user's questions."
     )
 
@@ -521,36 +777,57 @@ async def generate_ai_search_response(
     except Exception as exc:
         logger.warning("LLM synthesis failed, falling back to deterministic response: %s", exc)
 
-    return build_deterministic_ai_response(query, vendor_name, target_date, invoices, ledger_records, lang)
+    return build_deterministic_ai_response(
+        query=query,
+        vendor_name=vendor_name,
+        target_date=target_date,
+        invoices=invoices,
+        ledger_records=ledger_records,
+        transaction_id=transaction_id,
+        reference_id=reference_id,
+        lang=lang,
+    )
 
 
 def generate_suggested_followups(
     vendor_name: Optional[str],
     invoices: List[Invoice],
+    ledger_records: Optional[List[BankLedger]] = None,
+    transaction_id: Optional[int] = None,
     lang: str = "hinglish",
 ) -> List[str]:
     """Generate smart contextual follow-up query suggestions."""
-    v_name = vendor_name or (invoices[0].vendor_name if invoices else "vendor")
+    v_name = vendor_name or (invoices[0].vendor_name if invoices else None)
     has_pending = any(i.status == "pending" for i in invoices)
     has_exception = any(i.status == "exception_human_review" for i in invoices)
 
     if lang == "hinglish":
         suggestions = []
-        if has_pending:
-            suggestions.append(f"{v_name} ki pending invoices ki due date kya hai?")
-        if has_exception:
-            suggestions.append(f"{v_name} ki exception invoice ko approve kaise karein?")
-        suggestions.append(f"{v_name} ke matching bank ledger transactions dikhao")
+        if transaction_id:
+            suggestions.append(f"Transaction #{transaction_id} ki matching invoice ki details dikhao")
+            suggestions.append("Kya ye transaction fully reconcile ho gaya hai?")
+        if v_name:
+            if has_pending:
+                suggestions.append(f"{v_name} ki pending invoices ki due date kya hai?")
+            if has_exception:
+                suggestions.append(f"{v_name} ki exception invoice ko approve kaise karein?")
+            suggestions.append(f"{v_name} ke matching bank ledger transactions dikhao")
         suggestions.append("Kya koi aur vendor ki payment pending hai?")
+        suggestions.append("Sabhi unallocated bank ledger deposits dikhao")
         return suggestions[:4]
     else:
         suggestions = []
-        if has_pending:
-            suggestions.append(f"When are the pending invoices for {v_name} due?")
-        if has_exception:
-            suggestions.append(f"What caused the exception review for {v_name}?")
-        suggestions.append(f"Show bank transactions associated with {v_name}")
+        if transaction_id:
+            suggestions.append(f"Show invoice matching Transaction #{transaction_id}")
+            suggestions.append("Is this transaction fully reconciled?")
+        if v_name:
+            if has_pending:
+                suggestions.append(f"When are the pending invoices for {v_name} due?")
+            if has_exception:
+                suggestions.append(f"What caused the exception review for {v_name}?")
+            suggestions.append(f"Show bank transactions associated with {v_name}")
         suggestions.append("Which vendors currently have unapproved invoices?")
+        suggestions.append("Show all unallocated bank deposits")
         return suggestions[:4]
 
 
@@ -564,7 +841,13 @@ async def run_ai_search_agent(
     clean_query = query.strip()
     lang = detect_language(clean_query)
 
-    # 1. Extract entities
+    # 1. Extract identifiers (transaction ID, reference ID, invoice number)
+    ident_info = extract_identifiers_from_text(clean_query)
+    transaction_id = (filters.get("transaction_id") if filters else None) or ident_info["transaction_id"]
+    reference_id = (filters.get("reference_id") if filters else None) or ident_info["reference_id"]
+    invoice_number = (filters.get("invoice_number") if filters else None) or ident_info["invoice_number"]
+
+    # 2. Extract vendor entities
     vendor_name = filters.get("vendor_name") if filters else None
     if not vendor_name:
         vendor_name = await identify_vendor_from_query(db, clean_query, user_id=user_id)
@@ -573,7 +856,7 @@ async def run_ai_search_agent(
     target_date = (filters.get("target_date") if filters else None) or (dates[0] if dates else None)
 
     amount = filters.get("amount") if filters else None
-    if amount is None:
+    if amount is None and not ident_info["is_id_query"]:
         amount = extract_amount_from_text(clean_query, extracted_dates=dates)
 
     status_filter = filters.get("status") if filters else None
@@ -588,17 +871,21 @@ async def run_ai_search_agent(
         else:
             status_filter = None
 
-    # 2. Execute dynamic search
+    # 3. Execute bidirectional dynamic search
     invoices, ledger_records = await execute_search_query(
         db=db,
         vendor_name=vendor_name,
         target_date=target_date,
         amount=amount,
         status_filter=status_filter,
+        transaction_id=transaction_id,
+        reference_id=reference_id,
+        invoice_number=invoice_number,
+        clean_query=clean_query,
         user_id=user_id,
     )
 
-    # 3. Compute Metrics Summary
+    # 4. Compute Metrics Summary
     total_invoices = len(invoices)
     total_amount = sum(float(i.amount) for i in invoices)
     paid_amount = sum(float(i.amount) for i in invoices if i.status == InvoiceStatus.PAID.value)
@@ -614,28 +901,37 @@ async def run_ai_search_agent(
     all_approved = total_invoices > 0 and approved_count == total_invoices
     has_exceptions_or_flags = exception_count > 0 or rejected_count > 0
 
-    # 4. Synthesize AI Explanation
+    total_transactions = len(ledger_records)
+    matched_transactions_count = sum(1 for l in ledger_records if l.is_matched)
+    unmatched_transactions_count = sum(1 for l in ledger_records if not l.is_matched)
+    total_transaction_amount = round(sum(float(l.received_amount) for l in ledger_records), 2)
+
+    # 5. Synthesize AI Explanation
     ai_answer = await generate_ai_search_response(
         query=clean_query,
         vendor_name=vendor_name,
         target_date=target_date,
         invoices=invoices,
         ledger_records=ledger_records,
+        transaction_id=transaction_id,
+        reference_id=reference_id,
         lang=lang,
     )
 
-    # 5. Determine high-level intent
+    # 6. Determine high-level intent
     q_low = clean_query.lower()
-    if "payment" in q_low or "kitni" in q_low or "amount" in q_low:
+    if transaction_id or reference_id or "transaction" in q_low or "txn" in q_low or "ledger" in q_low:
+        intent = "transaction_inquiry"
+    elif "payment" in q_low or "kitni" in q_low or "amount" in q_low:
         intent = "amount_inquiry"
     elif "approved" in q_low or "status" in q_low:
         intent = "approval_status"
     elif "fire" in q_low or "exception" in q_low:
         intent = "discrepancy_check"
     else:
-        intent = "invoice_existence"
+        intent = "invoice_existence" if total_invoices > 0 else "general_search"
 
-    # 6. Format output
+    # 7. Format output
     summary = {
         "total_invoices": total_invoices,
         "total_amount": round(total_amount, 2),
@@ -650,6 +946,12 @@ async def run_ai_search_agent(
         "rejected_count": rejected_count,
         "has_matching_invoice": total_invoices > 0,
         "has_exceptions_or_flags": has_exceptions_or_flags,
+        "total_transactions": total_transactions,
+        "matched_transactions_count": matched_transactions_count,
+        "unmatched_transactions_count": unmatched_transactions_count,
+        "total_transaction_amount": total_transaction_amount,
+        "has_matching_transaction": total_transactions > 0,
+        "searched_transaction_id": transaction_id,
     }
 
     serialized_invoices = [
@@ -670,21 +972,66 @@ async def run_ai_search_agent(
         for inv in invoices
     ]
 
-    serialized_transactions = [
-        {
+    inv_map = {inv.id: inv for inv in invoices}
+    missing_inv_ids = [l.matched_invoice_id for l in ledger_records if l.matched_invoice_id and l.matched_invoice_id not in inv_map]
+    if missing_inv_ids:
+        missing_inv_stmt = select(Invoice).where(Invoice.id.in_(missing_inv_ids))
+        if user_id is not None:
+            missing_inv_stmt = missing_inv_stmt.where(Invoice.user_id == user_id)
+        missing_inv_res = await db.execute(missing_inv_stmt)
+        for mi in missing_inv_res.scalars().all():
+            inv_map[mi.id] = mi
+
+    serialized_transactions = []
+    for ldg in ledger_records:
+        matched_inv = inv_map.get(ldg.matched_invoice_id) if ldg.matched_invoice_id else None
+        if not matched_inv and ldg.id:
+            matched_inv = next((inv for inv in invoices if inv.matched_ledger_id == ldg.id), None)
+            if not matched_inv:
+                matched_inv = next((inv for inv in inv_map.values() if inv.matched_ledger_id == ldg.id), None)
+
+        serialized_transactions.append({
             "id": ldg.id,
-            "reference_id": getattr(ldg, "reference_id", None),
+            "reference_id": getattr(ldg, "reference_id", None) or f"TXN-{ldg.id}",
             "user_id": getattr(ldg, "user_id", None),
             "transaction_date": ldg.transaction_date.isoformat() if ldg.transaction_date else "",
             "received_amount": round(float(ldg.received_amount), 2),
             "description": ldg.description,
-            "is_matched": ldg.is_matched,
-            "matched_invoice_id": ldg.matched_invoice_id,
-        }
-        for ldg in ledger_records
-    ]
+            "is_matched": bool(ldg.is_matched or (matched_inv is not None)),
+            "matched_invoice_id": ldg.matched_invoice_id or (matched_inv.id if matched_inv else None),
+            "matched_invoice_vendor": matched_inv.vendor_name if matched_inv else None,
+            "matched_invoice_amount": round(float(matched_inv.amount), 2) if matched_inv else None,
+            "matched_invoice_status": matched_inv.status if matched_inv else None,
+        })
 
-    followups = generate_suggested_followups(vendor_name, invoices, lang)
+    # Sort matching transactions first when a specific transaction or ID was queried
+    if transaction_id is not None:
+        pattern = re.compile(rf"(?:^|[-_#\s/])0*{transaction_id}(?:$|[-_\s/])")
+        def tx_priority(tx):
+            t_id = tx["id"]
+            m_id = tx.get("matched_invoice_id")
+            ref = str(tx.get("reference_id") or "")
+            desc = str(tx.get("description") or "")
+            if t_id == transaction_id:
+                return 0
+            if m_id == transaction_id:
+                return 1
+            if bool(pattern.search(ref)):
+                return 2
+            if bool(pattern.search(desc)):
+                return 3
+            if str(transaction_id) in ref:
+                return 4
+            return 5
+        serialized_transactions.sort(key=tx_priority)
+
+    followups = generate_suggested_followups(
+        vendor_name=vendor_name,
+        invoices=invoices,
+        ledger_records=ledger_records,
+        transaction_id=transaction_id,
+        lang=lang,
+    )
 
     return {
         "query": clean_query,
@@ -695,6 +1042,9 @@ async def run_ai_search_agent(
             "target_date": target_date,
             "amount": amount,
             "status": status_filter,
+            "transaction_id": transaction_id,
+            "reference_id": reference_id,
+            "invoice_number": invoice_number,
             "detected_language": lang,
         },
         "summary": summary,

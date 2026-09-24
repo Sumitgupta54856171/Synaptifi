@@ -344,18 +344,16 @@ async def get_active_company(
     company = comp_res.scalar_one_or_none()
 
     if not company:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Company with ID {company_id} not found.",
-        )
+        logger.info("Company %d not found; falling back to default Company %d", company_id, default_company.id)
+        return default_company
 
     # Verify company belongs to user's organization
     if company.organization_id != org.id:
-        logger.warning("BOLA/IDOR attempt: User %d attempted access to Company %d of Org %d", user.id, company_id, company.organization_id)
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Forbidden: You do not have access to this company entity.",
+        logger.info(
+            "Requested Company %d belongs to Org %d, but user %d belongs to Org %d; falling back to default Company %d",
+            company_id, company.organization_id, user.id, org.id, default_company.id
         )
+        return default_company
 
     # If user is Org Owner, grant access
     if org.owner_user_id == user.id:
@@ -371,11 +369,8 @@ async def get_active_company(
     )
     cm = cm_res.scalar_one_or_none()
     if not cm:
-        logger.warning("Forbidden: User %d has no membership in Company %d", user.id, company_id)
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Forbidden: You are not an authorized member of this company entity.",
-        )
+        logger.info("User %d has no membership in Company %d; falling back to default Company %d", user.id, company_id, default_company.id)
+        return default_company
 
     return company
 

@@ -1,6 +1,6 @@
 """Pydantic schemas for request validation and response serialization."""
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from models import InvoiceStatus
@@ -10,9 +10,61 @@ class InvoiceBase(BaseModel):
     vendor_name: str = Field(..., min_length=1, max_length=255, description="Vendor or supplier name")
     invoice_number: Optional[str] = Field(default=None, description="Invoice reference code or number")
     amount: float = Field(..., ge=0, description="Total invoice amount in currency units")
-    due_date: date = Field(..., description="Invoice payment due date")
+    invoice_date: Optional[date] = Field(default=None, description="Invoice issue date")
+    ai_reconciliation_scheduled: bool = Field(default=False, description="Whether this invoice uses payment terms and scheduled AI reconciliation")
+    payment_terms_days: Optional[int] = Field(default=None, ge=0, description="Payment terms period in days (e.g. 30 for Net 30)")
+    due_date: Optional[date] = Field(default=None, description="Invoice payment due date")
+    reconciliation_date: Optional[date] = Field(default=None, description="Reconciliation trigger date (due_date + 1 day)")
+    reminder_sent_at: Optional[datetime] = Field(default=None, description="Timestamp of reminder sent to user")
+    vendor_reminder_sent_at: Optional[datetime] = Field(default=None, description="Timestamp of overdue reminder sent to vendor")
     vendor_email: Optional[str] = Field(default=None, description="Vendor contact email address")
     user_id: Optional[int] = Field(default=None, description="User ID owner")
+
+    @model_validator(mode="before")
+    @classmethod
+    def compute_payment_dates(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            is_scheduled = bool(data.get("ai_reconciliation_scheduled"))
+            inv_date = data.get("invoice_date")
+            due_d = data.get("due_date")
+
+            if isinstance(inv_date, str) and inv_date:
+                try:
+                    inv_date = datetime.strptime(inv_date[:10], "%Y-%m-%d").date()
+                except Exception:
+                    pass
+            if isinstance(due_d, str) and due_d:
+                try:
+                    due_d = datetime.strptime(due_d[:10], "%Y-%m-%d").date()
+                except Exception:
+                    pass
+
+            if is_scheduled:
+                raw_terms = data.get("payment_terms_days")
+                terms_int = int(raw_terms) if raw_terms is not None and str(raw_terms).isdigit() else 30
+                if inv_date and not due_d:
+                    due_d = inv_date + timedelta(days=terms_int)
+                elif due_d and not inv_date:
+                    inv_date = due_d - timedelta(days=terms_int)
+                elif not due_d and not inv_date:
+                    inv_date = date.today()
+                    due_d = inv_date + timedelta(days=terms_int)
+
+                recon_d = due_d + timedelta(days=1) if due_d else None
+                data["ai_reconciliation_scheduled"] = True
+                data["invoice_date"] = inv_date
+                data["due_date"] = due_d
+                data["payment_terms_days"] = terms_int
+                data["reconciliation_date"] = recon_d
+            else:
+                data["ai_reconciliation_scheduled"] = False
+                data["payment_terms_days"] = None
+                data["reconciliation_date"] = None
+                if not due_d:
+                    due_d = inv_date or date.today()
+                data["due_date"] = due_d
+                data["invoice_date"] = inv_date
+        return data
 
 
 class InvoiceCreate(InvoiceBase):
@@ -93,6 +145,15 @@ class BankLedgerResponse(BankLedgerBase):
     model_config = ConfigDict(from_attributes=True)
 
 
+class BankLedgerSummaryResponse(BaseModel):
+    total_deposits: float
+    total_transactions: int
+    matched_count: int
+    matched_amount: float
+    unmatched_count: int
+    unmatched_amount: float
+
+
 class ResolveExceptionRequest(BaseModel):
     """Schema for human review resolution of an invoice exception."""
 
@@ -107,6 +168,14 @@ class ResolveExceptionRequest(BaseModel):
     notes: Optional[str] = Field(
         default=None,
         description="Reviewer notes or reason for approval/rejection",
+    )
+    ledger_id: Optional[int] = Field(
+        default=None,
+        description="Optional single bank ledger transaction ID to match and mark reconciled",
+    )
+    ledger_ids: Optional[List[int]] = Field(
+        default=None,
+        description="Optional list of bank ledger transaction IDs to match and mark reconciled",
     )
 
     @model_validator(mode="after")
@@ -266,7 +335,11 @@ class InvoiceBatchItem(BaseModel):
     """Single invoice item for batch ingestion."""
     vendor_name: str = Field(..., min_length=1, max_length=255)
     amount: float = Field(..., ge=0)
+    invoice_date: Optional[str] = Field(default=None)
+    ai_reconciliation_scheduled: bool = Field(default=False)
+    payment_terms_days: Optional[int] = Field(default=None)
     due_date: Optional[str] = Field(default=None)
+    reconciliation_date: Optional[str] = Field(default=None)
     invoice_number: Optional[str] = Field(default=None)
     description: Optional[str] = Field(default=None)
     status: Optional[str] = Field(default="pending")
@@ -352,6 +425,100 @@ class ApplyMultiMatchResponse(BaseModel):
 
 
 # ---------------------------------------------------------
+# Partial Payment Reconciliation Schemas
+# ---------------------------------------------------------
+class PartialMatchCandidate(BaseModel):
+    candidate_id: str
+    invoice_id: int
+    invoice_number: str
+    vendor_name: str
+    vendor_email: Optional[str] = None
+    total_invoice_amount: float
+    due_date: str
+    invoice_status: str
+    already_paid: float
+    current_remaining_balance: float
+    ledger_id: int
+    ledger_reference: str
+    ledger_amount: float
+    ledger_date: str
+    ledger_description: str
+    proposed_total_paid: float
+    proposed_remaining_balance: float
+    coverage_pct: float
+    total_coverage_pct: float
+    is_completion: bool
+    confidence: int
+    match_reason: str
+
+
+class ActivePartialInvoice(BaseModel):
+    invoice_id: int
+    invoice_number: str
+    vendor_name: str
+    total_amount: float
+    already_paid: float
+    remaining_balance: float
+    due_date: str
+    status: str
+    matched_ledger_ids: List[int] = Field(default_factory=list)
+    resolution_notes: Optional[str] = None
+
+
+class PartialMatchScanResponse(BaseModel):
+    status: str
+    candidates_count: int
+    candidates: List[PartialMatchCandidate] = Field(default_factory=list)
+    active_partial_invoices_count: int
+    active_partial_invoices: List[ActivePartialInvoice] = Field(default_factory=list)
+
+
+class AcceptPartialMatchRequest(BaseModel):
+    invoice_id: int = Field(..., description="Target invoice ID to credit partial payment")
+    ledger_id: int = Field(..., description="Bank ledger transaction ID representing partial payment")
+    custom_notes: Optional[str] = Field(default=None, description="Optional reviewer remarks")
+    send_email: bool = Field(default=True, description="Whether to dispatch remainder notification to vendor")
+
+
+class AcceptExceptionPartialMatchRequest(BaseModel):
+    """Schema for accepting an exception invoice as a partial payment match."""
+    ledger_id: Optional[int] = Field(default=None, description="Optional bank ledger ID to credit towards the invoice")
+    custom_notes: Optional[str] = Field(default=None, description="Optional custom notes from reviewer")
+
+
+class AcceptExceptionPartialMatchResponse(BaseModel):
+    """Response schema for partial match acceptance."""
+    success: bool
+    invoice_id: int
+    invoice_number: str
+    vendor_name: str
+    total_amount: float
+    already_paid: float
+    remaining_balance: float
+    matched_ledger_ids: List[int]
+    status: str
+    message: str
+
+
+class RejectPartialMatchRequest(BaseModel):
+    invoice_id: int = Field(..., description="Target invoice ID")
+    ledger_id: int = Field(..., description="Bank ledger transaction ID")
+    reason: Optional[str] = Field(default=None, description="Reason for rejecting partial candidate")
+
+
+class PartialMatchingStatsResponse(BaseModel):
+    partial_invoices_count: int
+    total_partially_paid: float
+    total_remaining_balance: float
+    total_partial_invoice_amount: float
+
+
+class SendRemainderNoticeRequest(BaseModel):
+    invoice_id: int
+    custom_message: Optional[str] = None
+
+
+# ---------------------------------------------------------
 # File Merge & Consolidation Schemas
 # ---------------------------------------------------------
 class BankLedgerBatchItem(BaseModel):
@@ -416,6 +583,9 @@ class AISearchTransactionItem(BaseModel):
     is_matched: bool
     matched_invoice_id: Optional[int] = None
     user_id: Optional[int] = None
+    matched_invoice_vendor: Optional[str] = None
+    matched_invoice_amount: Optional[float] = None
+    matched_invoice_status: Optional[str] = None
 
 
 class AISearchSummary(BaseModel):
@@ -432,6 +602,12 @@ class AISearchSummary(BaseModel):
     rejected_count: int
     has_matching_invoice: bool
     has_exceptions_or_flags: bool
+    total_transactions: Optional[int] = 0
+    matched_transactions_count: Optional[int] = 0
+    unmatched_transactions_count: Optional[int] = 0
+    total_transaction_amount: Optional[float] = 0.0
+    has_matching_transaction: Optional[bool] = False
+    searched_transaction_id: Optional[int] = None
 
 
 class AISearchQueryResponse(BaseModel):
@@ -1050,6 +1226,7 @@ class CashFlowAnalyticsResponse(BaseModel):
     currency: str = "USD"
     as_of_date: str
     forecast_days: int = 30
+    has_data: bool = True
     metrics: CashFlowMetrics
     forecast: List[CashFlowForecastPoint]
     ar_aging: List[CashFlowAgingBucket]

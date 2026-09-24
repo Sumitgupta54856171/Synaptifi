@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+from datetime import date, timedelta
 from typing import Any, Dict, List, Optional, Set
 from dotenv import load_dotenv
 from langchain_core.tools import tool
@@ -28,6 +29,7 @@ from sqlalchemy import func, select
 from database import AsyncSessionLocal
 from models import BankLedger, Invoice, InvoiceStatus
 from shortfall_evaluator import evaluate_shortfall_5_layers, ShortfallEvaluationResult
+from payment_terms_service import process_payment_terms_reminders
 
 load_dotenv()
 
@@ -598,6 +600,9 @@ async def _fallback_reconciliation(
                 )
                 invoice.reasoning = reasoning
                 invoice.resolution_notes = reasoning
+                invoice.ai_reconciliation_scheduled = False
+                invoice.reconciliation_date = None
+                invoice.payment_terms_days = None
                 match.is_matched = True
                 match.matched_invoice_id = invoice.id
                 consumed_ledgers_in_run[match.id] = invoice.id
@@ -637,10 +642,12 @@ async def _fallback_reconciliation(
                         partial_match = entry
                         break
 
-                invoice.status = InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value
-                invoice.matched_ledger_id = None
-
                 if duplicate_consumed:
+                    invoice.status = InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value
+                    invoice.matched_ledger_id = None
+                    invoice.ai_reconciliation_scheduled = False
+                    invoice.reconciliation_date = None
+                    invoice.payment_terms_days = None
                     c_lid, prev_inv_id, c_amt = duplicate_consumed
                     reasoning = (
                         f"AI Agent Flagged: Duplicate match exception. Bank Ledger #{c_lid} (${c_amt:,.2f}) "
@@ -648,17 +655,55 @@ async def _fallback_reconciliation(
                         f"No separate bank payment deposit exists for Invoice #{invoice.id}. "
                         f"Requires human review to request remittance advice or locate missing payment deposit."
                     )
+                    exception_count += 1
                 elif partial_match is not None:
+                    invoice.status = InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value
+                    invoice.matched_ledger_id = None
+                    invoice.ai_reconciliation_scheduled = False
+                    invoice.reconciliation_date = None
+                    invoice.payment_terms_days = None
                     reasoning = (
                         f"AI Agent Flagged: Partial payment detected. Received ${partial_match.received_amount:.2f} "
                         f"of expected ${inv_amt:.2f} in Bank Ledger #{partial_match.id} ('{partial_match.description}'). "
                         f"Requires human intervention."
                     )
+                    exception_count += 1
+                elif invoice.ai_reconciliation_scheduled and invoice.reconciliation_date:
+                    recon_date = invoice.reconciliation_date
+                    today = date.today()
+                    if today < recon_date:
+                        # Within payment terms: this invoice reconciliation in this data not before this date
+                        invoice.status = InvoiceStatus.PENDING.value
+                        invoice.matched_ledger_id = None
+                        reasoning = (
+                            f"AI Payment Terms Guard: Within payment terms (Net {invoice.payment_terms_days or 30}d). "
+                            f"Payment due: {invoice.due_date}. Scheduled reconciliation date: {recon_date}. "
+                            f"Reconciliation and overdue alerts will activate on {recon_date}."
+                        )
+                    else:
+                        invoice.status = InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value
+                        invoice.matched_ledger_id = None
+                        invoice.ai_reconciliation_scheduled = False
+                        invoice.reconciliation_date = None
+                        invoice.payment_terms_days = None
+                        reasoning = (
+                            f"AI Scheduled Reconciliation: Scheduled date reached ({recon_date}). "
+                            f"No matching bank deposit found for ${inv_amt:,.2f}. "
+                            f"Sent to Exception Review Queue for human review."
+                        )
+                        exception_count += 1
                 else:
+                    # General invoice (ai_reconciliation_scheduled is False)
+                    invoice.status = InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value
+                    invoice.matched_ledger_id = None
+                    invoice.ai_reconciliation_scheduled = False
+                    invoice.reconciliation_date = None
+                    invoice.payment_terms_days = None
                     reasoning = (
-                        f"AI Agent Flagged: No matching bank ledger transaction found for amount ${inv_amt:.2f}. "
-                        f"Requires human intervention."
+                        f"AI Agent Flagged: Unmatched invoice. No matching bank deposit located for ${inv_amt:,.2f} "
+                        f"from {invoice.vendor_name}. Transferred to Exception Review Queue for human review."
                     )
+                    exception_count += 1
 
                 invoice.reasoning = reasoning
                 invoice.resolution_notes = reasoning
@@ -666,19 +711,24 @@ async def _fallback_reconciliation(
                     invoice.vendor_email = infer_vendor_email(invoice.vendor_name)
 
                 invoice.draft_email_content = None
-                exception_count += 1
 
                 details.append({
                     "invoice_id": invoice.id,
                     "invoice_number": invoice.invoice_number,
                     "vendor_name": invoice.vendor_name,
                     "amount": inv_amt,
-                    "status": "exception_human_review",
+                    "status": invoice.status,
                     "matched_ledger_id": None,
                     "notes": reasoning,
                 })
 
         await session.commit()
+
+        # Trigger automated payment terms reminder dispatch for overdue invoices
+        try:
+            await process_payment_terms_reminders(session=session, user_id=user_id)
+        except Exception as e:
+            logger.warning("Error running process_payment_terms_reminders in fallback: %s", e)
 
     return {
         "status": "completed",
@@ -805,13 +855,39 @@ async def run_autonomous_agent(
 
         for inv in processed_invoices:
             if inv.status == InvoiceStatus.PENDING.value:
-                inv.status = InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value
-                inv.reasoning = "Unresolved by agent: flagged for human review."
-                inv.resolution_notes = inv.reasoning
-                exception_count += 1
+                if inv.ai_reconciliation_scheduled and inv.reconciliation_date:
+                    recon_d = inv.reconciliation_date
+                    if date.today() < recon_d:
+                        inv.reasoning = (
+                            f"AI Payment Terms Guard: Within payment terms (Net {inv.payment_terms_days or 30}d). "
+                            f"Payment due: {inv.due_date}. Scheduled reconciliation date: {recon_d}."
+                        )
+                        inv.resolution_notes = inv.reasoning
+                    else:
+                        inv.status = InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value
+                        inv.ai_reconciliation_scheduled = False
+                        inv.reconciliation_date = None
+                        inv.payment_terms_days = None
+                        inv.reasoning = (
+                            f"AI Scheduled Reconciliation: Scheduled date reached ({recon_d}). "
+                            f"Payment remains outstanding. Transferred to Exception Review Queue for human review."
+                        )
+                        inv.resolution_notes = inv.reasoning
+                        exception_count += 1
+                else:
+                    # General invoice
+                    inv.ai_reconciliation_scheduled = False
+                    inv.reconciliation_date = None
+                    inv.payment_terms_days = None
             elif inv.status == InvoiceStatus.PAID.value:
+                inv.ai_reconciliation_scheduled = False
+                inv.reconciliation_date = None
+                inv.payment_terms_days = None
                 paid_count += 1
             else:
+                inv.ai_reconciliation_scheduled = False
+                inv.reconciliation_date = None
+                inv.payment_terms_days = None
                 exception_count += 1
 
             if inv.status == InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value:
@@ -830,6 +906,12 @@ async def run_autonomous_agent(
             })
 
         await session.commit()
+
+        # Trigger automated payment terms reminder dispatch for overdue invoices
+        try:
+            await process_payment_terms_reminders(session=session, user_id=user_id)
+        except Exception as e:
+            logger.warning("Error running process_payment_terms_reminders: %s", e)
 
     summary = {
         "status": "completed",

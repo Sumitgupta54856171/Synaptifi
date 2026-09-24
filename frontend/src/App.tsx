@@ -9,6 +9,7 @@ import { InvoicesPage } from './pages/InvoicesPage'
 import { LedgerPage } from './pages/LedgerPage'
 import { HistoryPage } from './pages/HistoryPage'
 import { SplitReconciliationPage } from './pages/SplitReconciliationPage'
+import { PartialMatchingPage } from './pages/PartialMatchingPage'
 import { DuplicateReviewDashboard } from './components/DuplicateReviewDashboard'
 import { FileMergePage } from './pages/FileMergePage'
 import { FindInvoicePage } from './pages/FindInvoicePage'
@@ -92,6 +93,8 @@ function AuthenticatedLayout() {
             <Route path="/invoices" element={<InvoicesPage />} />
             <Route path="/ledger" element={<LedgerPage />} />
             <Route path="/split-reconciliation" element={<SplitReconciliationPage />} />
+            <Route path="/partial-matching" element={<PartialMatchingPage />} />
+            <Route path="/partial-reconciliation" element={<PartialMatchingPage />} />
             <Route path="/duplicates" element={<DuplicateReviewDashboard />} />
             <Route path="/alerts" element={<AlertsPage />} />
             <Route path="/reminders" element={<RemindersPage />} />

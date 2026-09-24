@@ -9,7 +9,6 @@ import {
   ShieldAlert,
   Layers,
   Files,
-  Sparkles,
   CircleDot,
   PanelLeftClose,
   PanelLeftOpen,
@@ -27,6 +26,8 @@ import {
   Key,
   ShieldCheck,
   TrendingUp,
+  Percent,
+  Search,
 } from 'lucide-react'
 import { CompanySwitcher } from './CompanySwitcher'
 import { useAuth } from '../context/AuthContext'
@@ -110,9 +111,17 @@ export function SidebarNav({
       category: 'AI RECONCILIATION',
     },
     {
-      to: '/find-invoice',
-      label: 'Find Invoice',
-      icon: Sparkles,
+      to: '/partial-matching',
+      label: 'Partial Matching',
+      icon: Percent,
+      badge: 'Tranche',
+      badgeVariant: 'default',
+      category: 'AI RECONCILIATION',
+    },
+    {
+      to: '/search',
+      label: 'Search',
+      icon: Search,
       badge: 'Agent',
       badgeVariant: 'default',
       category: 'AI RECONCILIATION',
@@ -242,7 +251,7 @@ export function SidebarNav({
     { to: '/', label: 'Dashboard', icon: LayoutDashboard },
     { to: '/invoices', label: 'Invoices', icon: FileText },
     { to: '/ledger', label: 'Ledger', icon: Landmark },
-    { to: '/find-invoice', label: 'AI Search', icon: Sparkles },
+    { to: '/search', label: 'Search', icon: Search },
   ]
 
   return (

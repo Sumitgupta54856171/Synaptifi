@@ -1,5 +1,6 @@
 import type {
   BankLedger,
+  LedgerSummary,
   DashboardStats,
   EmailConfigStatus,
   GenerateVendorEmailResponse,
@@ -64,6 +65,12 @@ import type {
   StripeCheckoutSessionResponse,
   StripePortalSessionResponse,
   CashFlowAnalyticsResponse,
+  PartialMatchScanResponse,
+  PartialMatchingStatsResponse,
+  AcceptPartialMatchRequest,
+  AcceptPartialMatchResponse,
+  AcceptExceptionPartialMatchResponse,
+  RejectPartialMatchRequest,
 } from '../types'
 
 export type {
@@ -181,6 +188,24 @@ export async function resolveException(
   if (!res.ok) {
     const errorData = await res.json().catch(() => ({}))
     throw new Error(errorData.detail || `Failed to resolve exception (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function acceptExceptionPartialMatch(
+  invoiceId: number,
+  customNotes?: string,
+  ledgerId?: number
+): Promise<AcceptExceptionPartialMatchResponse> {
+  const authHeaders = await getAuthHeaders()
+  const res = await fetch(`${API_BASE_URL}/api/exceptions/${invoiceId}/accept-partial-match`, {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ custom_notes: customNotes, ledger_id: ledgerId }),
+  })
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}))
+    throw new Error(errorData.detail || `Failed to accept partial match (${res.status})`)
   }
   return res.json()
 }
@@ -339,7 +364,12 @@ export async function fetchAuditHistory(status?: string, startDate?: string, end
 export async function createInvoice(data: {
   vendor_name: string
   amount: number
-  due_date: string
+  due_date?: string
+  invoice_date?: string
+  ai_reconciliation_scheduled?: boolean
+  payment_terms_days?: number
+  invoice_number?: string
+  vendor_email?: string
   resolution_notes?: string
 }): Promise<Invoice> {
   const authHeaders = await getAuthHeaders()
@@ -351,6 +381,55 @@ export async function createInvoice(data: {
   if (!res.ok) {
     const errorData = await res.json().catch(() => ({}))
     throw new Error(errorData.detail || `Failed to create invoice (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function processPaymentTermsReminders(): Promise<{
+  success: boolean
+  processed_count: number
+  reminders_dispatched: number
+  scan_date: string
+  details: Array<{
+    invoice_id: number
+    invoice_number: string
+    vendor_name: string
+    amount: number
+    user_email: string
+    vendor_email: string
+    due_date: string
+    reconciliation_date: string
+    user_dispatch: string
+    vendor_dispatch: string
+    status: string
+  }>
+}> {
+  const authHeaders = await getAuthHeaders()
+  const res = await fetch(`${API_BASE_URL}/api/invoices/process-payment-terms-reminders`, {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'application/json' },
+  })
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}))
+    throw new Error(errorData.detail || `Failed to process payment terms reminders (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function sendInvoiceOverdueReminders(invoiceId: number): Promise<{
+  success: boolean
+  processed_count: number
+  reminders_dispatched: number
+  details: any[]
+}> {
+  const authHeaders = await getAuthHeaders()
+  const res = await fetch(`${API_BASE_URL}/api/invoices/${invoiceId}/send-overdue-reminders`, {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'application/json' },
+  })
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}))
+    throw new Error(errorData.detail || `Failed to send overdue reminders for invoice #${invoiceId} (${res.status})`)
   }
   return res.json()
 }
@@ -401,7 +480,16 @@ export async function getTaskStatus(taskId: string): Promise<TaskStatusResponse>
   return res.json()
 }
 
-export async function fetchLedger(isMatched?: boolean, limit: number = 1000): Promise<BankLedger[]> {
+export async function fetchLedgerSummary(): Promise<LedgerSummary> {
+  const authHeaders = await getAuthHeaders()
+  const res = await fetch(`${API_BASE_URL}/api/ledger/summary`, {
+    headers: authHeaders,
+  })
+  if (!res.ok) throw new Error(`Failed to fetch ledger summary: ${res.statusText}`)
+  return res.json()
+}
+
+export async function fetchLedger(isMatched?: boolean, limit: number = 5000): Promise<BankLedger[]> {
   const authHeaders = await getAuthHeaders()
   const params = new URLSearchParams()
   if (typeof isMatched === 'boolean') {
@@ -1349,6 +1437,80 @@ export async function fetchCashFlowAnalytics(
   }
   return res.json()
 }
+
+export async function scanPartialMatches(): Promise<PartialMatchScanResponse> {
+  const authHeaders = await getAuthHeaders()
+  const res = await fetch(`${API_BASE_URL}/api/partial-matching/candidates`, {
+    headers: authHeaders,
+  })
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}))
+    throw new Error(errorData.detail || `Failed to scan partial matches (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function fetchPartialMatchingStats(): Promise<PartialMatchingStatsResponse> {
+  const authHeaders = await getAuthHeaders()
+  const res = await fetch(`${API_BASE_URL}/api/partial-matching/stats`, {
+    headers: authHeaders,
+  })
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}))
+    throw new Error(errorData.detail || `Failed to fetch partial stats (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function acceptPartialMatch(
+  payload: AcceptPartialMatchRequest
+): Promise<AcceptPartialMatchResponse> {
+  const authHeaders = await getAuthHeaders()
+  const res = await fetch(`${API_BASE_URL}/api/partial-matching/accept`, {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}))
+    throw new Error(errorData.detail || `Failed to accept partial match (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function rejectPartialMatch(
+  payload: RejectPartialMatchRequest
+): Promise<{ status: string; message: string }> {
+  const authHeaders = await getAuthHeaders()
+  const res = await fetch(`${API_BASE_URL}/api/partial-matching/reject`, {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}))
+    throw new Error(errorData.detail || `Failed to reject partial match (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function sendRemainderNotice(
+  invoiceId: number,
+  customMessage?: string
+): Promise<{ status: string; message: string; email_recipient: string }> {
+  const authHeaders = await getAuthHeaders()
+  const res = await fetch(`${API_BASE_URL}/api/partial-matching/send-remainder-notice`, {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ invoice_id: invoiceId, custom_message: customMessage || undefined }),
+  })
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}))
+    throw new Error(errorData.detail || `Failed to send remainder notice (${res.status})`)
+  }
+  return res.json()
+}
+
 
 
 
