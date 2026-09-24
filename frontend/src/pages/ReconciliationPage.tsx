@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import {
   Card,
   CardHeader,
@@ -46,6 +46,7 @@ import {
   Calendar,
   Building2,
   Check,
+  Percent,
   SlidersHorizontal,
   ShieldCheck,
   Scale,
@@ -59,6 +60,7 @@ import {
   fetchExceptions,
   generateVendorDraftEmail,
   resolveException,
+  acceptExceptionPartialMatch,
   runReconciliation,
   sendVendorEmail,
 } from '../services/api'
@@ -104,6 +106,8 @@ export function ReconciliationPage() {
 
   // State for full detail modal
   const [viewingDetailInvoice, setViewingDetailInvoice] = useState<Invoice | null>(null)
+  const navigate = useNavigate()
+  const [acceptingPartialId, setAcceptingPartialId] = useState<number | null>(null)
 
   const loadData = useCallback(async () => {
     setLoadingStats(true)
@@ -207,6 +211,18 @@ export function ReconciliationPage() {
 
   // Open confirmation modal for manual resolution
   const handleInitiateResolution = (invoice: Invoice, action: 'paid' | 'rejected') => {
+    if (action === 'paid' && invoice.status === 'paid') {
+      const invLabel = invoice.invoice_number || `INV-${invoice.id}`
+      toast.error('Invoice Already Paid', {
+        description: `Invoice #${invoice.id} (${invLabel}) is already marked as PAID.`,
+      })
+      setNotification({
+        type: 'destructive',
+        message: `Invoice #${invoice.id} (${invLabel}) is already PAID`,
+        subMessage: 'This invoice has already been fully reconciled and paid. Re-approval is blocked.',
+      })
+      return
+    }
     setResolvingItem({ invoice, action })
     setResolutionNote(
       action === 'paid'
@@ -220,6 +236,20 @@ export function ReconciliationPage() {
     if (!resolvingItem) return
     const { invoice, action } = resolvingItem
     const finalNote = resolutionNote.trim() || undefined
+
+    if (action === 'paid' && invoice.status === 'paid') {
+      const invLabel = invoice.invoice_number || `INV-${invoice.id}`
+      toast.error('Invoice Already Paid', {
+        description: `Invoice #${invoice.id} (${invLabel}) is already marked as PAID.`,
+      })
+      setNotification({
+        type: 'destructive',
+        message: `Invoice #${invoice.id} (${invLabel}) is already PAID`,
+        subMessage: 'Cannot re-approve an invoice that is already marked as PAID.',
+      })
+      setResolvingItem(null)
+      return
+    }
 
     setProcessingId(invoice.id)
     try {
@@ -246,6 +276,38 @@ export function ReconciliationPage() {
       })
     } finally {
       setProcessingId(null)
+    }
+  }
+
+  // Accept Partial Match Handler
+  const handleAcceptPartialMatch = async (invoice: Invoice) => {
+    setAcceptingPartialId(invoice.id)
+    try {
+      const res = await acceptExceptionPartialMatch(
+        invoice.id,
+        'Accepted partial match from Exception Review Queue'
+      )
+      toast.success(`Partial Match Accepted for Invoice #${invoice.id}`, {
+        description: `Credited $${res.already_paid.toFixed(2)}. Outstanding remainder: $${res.remaining_balance.toFixed(2)}. Navigating to Partial Matching tracker...`,
+      })
+      setNotification({
+        type: 'success',
+        message: `Partial Match Accepted: Invoice #${invoice.id}`,
+        subMessage: `Paid $${res.already_paid.toFixed(2)} of $${res.total_amount.toFixed(2)}. Remainder of $${res.remaining_balance.toFixed(2)} active under Partial Matching.`,
+      })
+      navigate('/partial-matching#active-partial-invoices', {
+        state: { highlightInvoiceId: invoice.id },
+      })
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to accept partial match'
+      toast.error('Partial Match Failed', { description: msg })
+      setNotification({
+        type: 'destructive',
+        message: `Failed to accept partial match for Invoice #${invoice.id}`,
+        subMessage: msg,
+      })
+    } finally {
+      setAcceptingPartialId(null)
     }
   }
 
@@ -843,8 +905,8 @@ export function ReconciliationPage() {
           <div>
             <div className="flex items-center gap-2">
               <CardTitle className="text-lg font-bold">Exceptions Review Queue</CardTitle>
-              <Badge variant={exceptions.length > 0 ? 'destructive' : 'secondary'} className="px-2 py-0.5">
-                {exceptions.length} {exceptions.length === 1 ? 'Exception' : 'Exceptions'}
+              <Badge variant={(stats?.exception_count ?? exceptions.length) > 0 ? 'destructive' : 'secondary'} className="px-2 py-0.5">
+                {stats?.exception_count ?? exceptions.length} {(stats?.exception_count ?? exceptions.length) === 1 ? 'Exception' : 'Exceptions'}
               </Badge>
             </div>
             <CardDescription className="text-xs mt-1">
@@ -884,7 +946,7 @@ export function ReconciliationPage() {
             </div>
           ) : (
             <div className="overflow-x-auto border-t border-border">
-              <Table className="w-full table-fixed min-w-[1040px]">
+              <Table className="w-full table-fixed min-w-[1180px]">
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
                     <TableHead className="w-[105px]">ID</TableHead>
@@ -892,7 +954,7 @@ export function ReconciliationPage() {
                     <TableHead className="w-[110px]">Amount</TableHead>
                     <TableHead className="w-[110px]">Due Date</TableHead>
                     <TableHead className="w-[250px]">AI Discrepancy Note</TableHead>
-                    <TableHead className="text-right w-[280px] pr-4">CFO Actions</TableHead>
+                    <TableHead className="text-right w-[420px] pr-4">CFO Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -943,7 +1005,7 @@ export function ReconciliationPage() {
                             </button>
                           </div>
                         </TableCell>
-                        <TableCell className="w-[280px] max-w-[280px] text-right pr-4 shrink-0 whitespace-nowrap">
+                        <TableCell className="w-[420px] max-w-[420px] text-right pr-4 shrink-0 whitespace-nowrap">
                           <div className="flex items-center justify-end gap-1.5 w-full">
                             {/* Review Discrepancy & Email Follow-up */}
                             <Button
@@ -962,12 +1024,29 @@ export function ReconciliationPage() {
                               <span>Inquire</span>
                             </Button>
 
+                            {/* Accept Partial Match */}
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() => handleAcceptPartialMatch(inv)}
+                              disabled={isProcessing || acceptingPartialId === inv.id}
+                              className="text-[11px] h-7 px-2 border-indigo-300 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 bg-indigo-50/40 dark:bg-indigo-950/20 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 font-medium shrink-0"
+                              title="Accept partial match and track remaining balance in Active Invoices with Outstanding Partial Balances"
+                            >
+                              {acceptingPartialId === inv.id ? (
+                                <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                              ) : (
+                                <Percent className="h-3 w-3 mr-1" />
+                              )}
+                              <span>Accept Partial Match</span>
+                            </Button>
+
                             {/* Direct Approve / Pay */}
                             <Button
                               size="xs"
                               variant="outline"
                               onClick={() => handleInitiateResolution(inv, 'paid')}
-                              disabled={isProcessing}
+                              disabled={isProcessing || acceptingPartialId === inv.id}
                               className="text-[11px] h-7 px-2 border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 bg-emerald-50/40 dark:bg-emerald-950/20 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 font-medium shrink-0"
                               title="Approve invoice and mark as reconciled"
                             >
@@ -980,7 +1059,7 @@ export function ReconciliationPage() {
                               size="xs"
                               variant="outline"
                               onClick={() => handleInitiateResolution(inv, 'rejected')}
-                              disabled={isProcessing}
+                              disabled={isProcessing || acceptingPartialId === inv.id}
                               className="text-[11px] h-7 px-2 border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 bg-rose-50/40 dark:bg-rose-950/20 hover:bg-rose-100 dark:hover:bg-rose-900/40 font-medium shrink-0"
                               title="Reject invoice"
                             >
@@ -1200,11 +1279,53 @@ export function ReconciliationPage() {
               )}
             </div>
 
-            <DialogFooter>
+            <DialogFooter className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-3 border-t border-border">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const inv = viewingDetailInvoice
+                    setViewingDetailInvoice(null)
+                    handleAcceptPartialMatch(inv)
+                  }}
+                  disabled={acceptingPartialId === viewingDetailInvoice.id}
+                  className="text-xs h-8 gap-1.5 border-indigo-300 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 bg-indigo-50/50 dark:bg-indigo-950/30 hover:bg-indigo-100 font-semibold"
+                >
+                  <Percent className="h-3.5 w-3.5" />
+                  <span>Accept Partial Match</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const inv = viewingDetailInvoice
+                    setViewingDetailInvoice(null)
+                    handleInitiateResolution(inv, 'paid')
+                  }}
+                  className="text-xs h-8 gap-1.5 border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 bg-emerald-50/50 dark:bg-emerald-950/30 hover:bg-emerald-100 font-semibold"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  <span>Approve (Mark Paid)</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const inv = viewingDetailInvoice
+                    setViewingDetailInvoice(null)
+                    handleInitiateResolution(inv, 'rejected')
+                  }}
+                  className="text-xs h-8 gap-1.5 border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 bg-rose-50/50 dark:bg-rose-950/30 hover:bg-rose-100 font-semibold"
+                >
+                  <XCircle className="h-3.5 w-3.5" />
+                  <span>Reject</span>
+                </Button>
+              </div>
               <Button
                 variant="outline"
                 onClick={() => setViewingDetailInvoice(null)}
-                className="text-xs"
+                className="text-xs h-8"
               >
                 Close Diagnostics
               </Button>

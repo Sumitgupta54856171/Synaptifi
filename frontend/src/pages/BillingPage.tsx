@@ -693,7 +693,7 @@ export function BillingPage() {
                 </li>
                 <li className="flex items-center gap-2">
                   <Check className="h-4 w-4 text-purple-500 shrink-0" />
-                  <span>500 Find Invoice AI Searches &amp; 10,000 Emails</span>
+                  <span>500 AI Searches (Invoices &amp; Ledger) &amp; 10,000 Emails</span>
                 </li>
                 <li className="flex items-center gap-2">
                   <Check className="h-4 w-4 text-purple-500 shrink-0" />

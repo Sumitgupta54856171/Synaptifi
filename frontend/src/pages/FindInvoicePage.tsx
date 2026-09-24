@@ -3,7 +3,6 @@ import { Link } from 'react-router-dom'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
-  ResponsiveContainer,
   PieChart,
   Pie,
   Cell,
@@ -12,9 +11,15 @@ import {
   XAxis,
   YAxis,
   CartesianGrid,
-  Tooltip as RechartsTooltip,
-  Legend as RechartsLegend,
 } from 'recharts'
+import {
+  ChartContainer,
+  ChartTooltip,
+  ChartTooltipContent,
+  ChartLegend,
+  ChartLegendContent,
+  type ChartConfig,
+} from '@/components/ui/chart'
 import {
   Card,
   CardHeader,
@@ -45,8 +50,6 @@ import {
   Loader2,
   X,
   History,
-  ShieldCheck,
-  ShieldAlert,
   Calendar,
   DollarSign,
   HelpCircle,
@@ -72,13 +75,15 @@ export function FindInvoicePage() {
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState<AISearchQueryResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [activeTab, setActiveTab] = useState<'all' | 'report' | 'charts' | 'table'>('all')
+  const [activeTab, setActiveTab] = useState<'all' | 'invoices' | 'ledger' | 'charts' | 'report'>('all')
   const [suggestions, setSuggestions] = useState<string[]>([
+    'Transaction ID 11 details & bank ledger match',
+    'TXN-11 bank ledger record',
     'Acme Supplies 2026-09-15 payment kitni hai aur kya sabhi approved hai ya nahi ya fire invoice hai ya nahi',
     'Google vendor ki pending invoices kitni hai aur koi fire invoice hai ya nahi?',
     'AWS total payment kitni hai aur kya sabhi approved hai?',
     'Kya koi exception ya unapproved invoice bachi hai?',
-    'Total unpaid amount kitna hai aur kaunse vendors pending hain?',
+    'Total unpaid amount kitna hai aur kaunse transactions unmatched hain?',
   ])
   const [history, setHistory] = useState<Array<{ query: string; timestamp: string }>>([])
   const [expandedInvoiceId, setExpandedInvoiceId] = useState<number | null>(null)
@@ -119,8 +124,10 @@ export function FindInvoicePage() {
         { query: q, timestamp: new Date().toLocaleTimeString() },
         ...prev.filter((item) => item.query !== q).slice(0, 5),
       ])
-      toast.success('AI Search Query Resolved', {
-        description: `Found ${resp.summary.total_invoices} invoices (${resp.summary.all_approved ? 'All Approved' : `${resp.summary.pending_count} Pending`}).`,
+      const invCount = resp.summary?.total_invoices || 0
+      const txCount = resp.matched_transactions?.length || 0
+      toast.success('Search Query Resolved', {
+        description: `Found ${invCount} invoice(s) & ${txCount} bank ledger transaction(s).`,
       })
     } catch (err: any) {
       const msg = err?.message || 'Failed to execute search. Please try again.'
@@ -144,6 +151,20 @@ export function FindInvoicePage() {
     setQuery(s)
     handleSearch(s)
   }
+
+  // Target transaction spotlight helper
+  const searchedTxId = result?.summary?.searched_transaction_id
+  const targetTx: AISearchTransactionItem | null =
+    result?.matched_transactions && result.matched_transactions.length > 0
+      ? searchedTxId
+        ? result.matched_transactions.find((tx) => tx.id === searchedTxId) ||
+          result.matched_transactions.find((tx) => tx.matched_invoice_id === searchedTxId) ||
+          result.matched_transactions.find((tx) => tx.reference_id?.includes(String(searchedTxId))) ||
+          result.matched_transactions[0]
+        : result.matched_transactions.length === 1 || (result.invoices && result.invoices.length === 0)
+        ? result.matched_transactions[0]
+        : null
+      : null
 
   // Prepare chart data from result
   const statusPieData = result
@@ -171,6 +192,17 @@ export function FindInvoicePage() {
       }))
     : []
 
+  const statusPieChartConfig = {
+    'Approved & Paid': { label: 'Approved & Paid', color: '#10b981' },
+    'Pending Approval': { label: 'Pending Approval', color: '#f59e0b' },
+    'Fire / Exceptions': { label: 'Exceptions', color: '#ef4444' },
+    'Rejected': { label: 'Rejected', color: '#64748b' },
+  } satisfies ChartConfig
+
+  const amountBarChartConfig = {
+    amount: { label: 'Amount ($)', color: '#3b82f6' },
+  } satisfies ChartConfig
+
   return (
     <div className="space-y-6">
       {/* Top Banner Header */}
@@ -182,16 +214,16 @@ export function FindInvoicePage() {
             </div>
             <div>
               <h1 className="text-2xl font-bold tracking-tight text-foreground flex items-center gap-2">
-                Find Invoice & AI Agent
+                Search & Financial Intelligence
                 <Badge
                   variant="outline"
                   className="bg-purple-50 text-purple-700 dark:bg-purple-950/50 dark:text-purple-300 border-purple-200 dark:border-purple-800"
                 >
-                  AI Financial Intel
+                  Invoices &amp; Bank Ledger
                 </Badge>
               </h1>
               <p className="text-sm text-muted-foreground">
-                Ask in English or Hinglish: payment amounts, approval statuses, missing/found invoices, and fire/discrepancy alerts.
+                Universal search across Invoices and Bank Ledger transactions (e.g. Transaction ID 11, TXN-11, #11), vendors, and AI reconciliation intel.
               </p>
             </div>
           </div>
@@ -200,7 +232,7 @@ export function FindInvoicePage() {
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <Badge variant="secondary" className="font-normal text-xs py-1 px-2.5 flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-            AI Search Agent Online
+            Universal Search Online
           </Badge>
         </div>
       </div>
@@ -214,7 +246,7 @@ export function FindInvoicePage() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="E.g. 'Acme Supplies 2026-09-15 payment kitni hai aur kya sabhi approved hai ya nahi ya fire invoice hai ya nahi'..."
+              placeholder="Search by transaction ID (#11, TXN-11), invoice number, vendor, or natural language query..."
               className="h-14 pl-12 pr-28 text-sm sm:text-base rounded-2xl border-border/80 shadow-xs focus-visible:ring-2 focus-visible:ring-purple-500 bg-background"
             />
             {query && (
@@ -289,7 +321,164 @@ export function FindInvoicePage() {
       {/* Active Search Result */}
       {result && (
         <div className="space-y-6 animate-in fade-in duration-300">
-          {/* Key Metric KPI Cards (Answers to User Questions) */}
+          {/* Executive Spotlight Card when a specific transaction or ledger item is searched */}
+          {targetTx && (
+            <Card className="border-emerald-500/40 bg-gradient-to-br from-emerald-500/10 via-card to-background shadow-md overflow-hidden animate-in fade-in duration-300">
+              <CardHeader className="py-3 px-5 bg-emerald-500/15 border-b border-emerald-500/25">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <div className="h-9 w-9 rounded-xl bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold shadow-2xs">
+                      <Landmark className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <CardTitle className="text-base font-bold flex items-center gap-2 text-foreground">
+                        Bank Ledger Transaction #{targetTx.id} Spotlight
+                        <Badge
+                          variant="outline"
+                          className="bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800 text-[11px] font-semibold"
+                        >
+                          {targetTx.is_matched ? 'Reconciled & Matched' : 'Available Deposit'}
+                        </Badge>
+                      </CardTitle>
+                      <p className="text-xs text-muted-foreground">
+                        {searchedTxId
+                          ? `Identified for transaction query #${searchedTxId}`
+                          : 'Top matching bank ledger record'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <Link to="/ledger">
+                      <Button variant="outline" size="sm" className="h-8 text-xs gap-1.5 border-border/80 hover:bg-muted">
+                        <Landmark className="h-3.5 w-3.5 text-emerald-500" />
+                        View in Ledger
+                      </Button>
+                    </Link>
+                    {targetTx.matched_invoice_id && (
+                      <Link to="/invoices">
+                        <Button variant="secondary" size="sm" className="h-8 text-xs gap-1.5 hover:bg-muted">
+                          <FileText className="h-3.5 w-3.5 text-blue-500" />
+                          View Invoices
+                        </Button>
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent className="p-5">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* Left Column: Bank Transaction Details */}
+                  <div className="p-4 rounded-xl bg-background border border-border/70 space-y-3 shadow-2xs">
+                    <div className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider flex items-center justify-between">
+                      <span className="flex items-center gap-1.5">
+                        <Landmark className="h-3.5 w-3.5 text-emerald-500" />
+                        Bank Ledger Deposit
+                      </span>
+                      <span className="font-mono text-foreground font-semibold">TXN #{targetTx.id}</span>
+                    </div>
+
+                    <div className="flex items-baseline justify-between pt-1">
+                      <span className="text-xs text-muted-foreground">Settled Amount</span>
+                      <span className="text-2xl font-black font-mono text-emerald-600 dark:text-emerald-400">
+                        {formatCurrency(targetTx.received_amount)}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 pt-2 text-xs border-t border-border/50">
+                      <div>
+                        <span className="text-muted-foreground block text-[11px]">Reference / Code</span>
+                        <span className="font-mono font-semibold text-foreground text-xs">
+                          {targetTx.reference_id || `TXN-${targetTx.id}`}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-muted-foreground block text-[11px]">Transaction Date</span>
+                        <span className="font-mono font-semibold text-foreground text-xs flex items-center gap-1">
+                          <Calendar className="h-3 w-3 text-muted-foreground" />
+                          {targetTx.transaction_date || '—'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="pt-2 border-t border-border/50 text-xs">
+                      <span className="text-muted-foreground block text-[11px]">Bank Description / Narrative</span>
+                      <p className="font-medium text-foreground mt-0.5 leading-snug">
+                        {targetTx.description}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Right Column: Linked Invoice Details */}
+                  <div className="p-4 rounded-xl bg-background border border-border/70 space-y-3 shadow-2xs">
+                    <div className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider flex items-center justify-between">
+                      <span className="flex items-center gap-1.5">
+                        <FileText className="h-3.5 w-3.5 text-blue-500" />
+                        Linked Invoice Information
+                      </span>
+                      {targetTx.is_matched ? (
+                        <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 text-[10px]">
+                          Reconciled
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" className="text-amber-600 dark:text-amber-400 border-amber-500/30 text-[10px]">
+                          Available
+                        </Badge>
+                      )}
+                    </div>
+
+                    {targetTx.matched_invoice_id || targetTx.matched_invoice_vendor ? (
+                      <>
+                        <div className="flex items-baseline justify-between pt-1">
+                          <span className="text-xs text-muted-foreground">Invoice Reference</span>
+                          <span className="text-base font-bold font-mono text-foreground">
+                            {targetTx.matched_invoice_id ? `INV-${String(targetTx.matched_invoice_id).padStart(4, '0')}` : 'Matched'}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-3 pt-2 text-xs border-t border-border/50">
+                          <div>
+                            <span className="text-muted-foreground block text-[11px]">Vendor Name</span>
+                            <span className="font-semibold text-foreground text-xs">
+                              {targetTx.matched_invoice_vendor || 'Linked Vendor'}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-muted-foreground block text-[11px]">Invoice Amount</span>
+                            <span className="font-mono font-semibold text-foreground text-xs">
+                              {formatCurrency(targetTx.matched_invoice_amount ?? targetTx.received_amount)}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="pt-2 border-t border-border/50 flex items-center justify-between text-xs">
+                          <span className="text-muted-foreground text-[11px]">Invoice Status</span>
+                          <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 text-[11px] font-semibold">
+                            {(targetTx.matched_invoice_status || 'Paid').toUpperCase()}
+                          </Badge>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="space-y-3 pt-1">
+                        <p className="text-xs text-muted-foreground leading-relaxed">
+                          This bank ledger transaction is currently open as an available match and can be reconciled in the review queue.
+                        </p>
+                        <div className="pt-2">
+                          <Link to="/reconciliation">
+                            <Button size="sm" className="h-8 text-xs bg-purple-600 hover:bg-purple-700 text-white w-full">
+                              Match in AI Reconciliation Queue
+                            </Button>
+                          </Link>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* Key Metric KPI Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {/* 1. Invoice Existence */}
             <Card className="border-border/60">
@@ -327,55 +516,49 @@ export function FindInvoicePage() {
               </CardContent>
             </Card>
 
-            {/* 2. Payment Amount */}
+            {/* 2. Bank Ledger Records */}
             <Card className="border-border/60">
               <CardContent className="p-4">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                    Payment Kitni Hai
+                    {targetTx ? 'Ledger Record' : 'Bank Ledger'}
                   </span>
-                  <DollarSign className="h-4 w-4 text-blue-500" />
+                  <Landmark className="h-4 w-4 text-emerald-500" />
                 </div>
                 <div className="mt-2">
-                  <div className="text-xl font-bold text-blue-600 dark:text-blue-400">
-                    {formatCurrency(result.summary.total_amount)}
+                  <div className="text-xl font-bold text-foreground flex items-center gap-2">
+                    {targetTx ? (
+                      <span className="font-mono text-emerald-600 dark:text-emerald-400">
+                        #{targetTx.id} {targetTx.reference_id ? `(${targetTx.reference_id})` : ''}
+                      </span>
+                    ) : (
+                      <span>{result.matched_transactions?.length || 0} Ledger Records</span>
+                    )}
                   </div>
                   <p className="text-xs text-muted-foreground mt-1">
-                    Paid: {formatCurrency(result.summary.paid_amount)} | Due: {formatCurrency(result.summary.pending_amount)}
+                    {targetTx
+                      ? `${result.matched_transactions?.length || 1} Total Ledger Match(es)`
+                      : `${result.summary.matched_transactions_count || 0} Reconciled, ${result.summary.unmatched_transactions_count || 0} Available`}
                   </p>
                 </div>
               </CardContent>
             </Card>
 
-            {/* 3. Approval Status */}
+            {/* 3. Payment Amount */}
             <Card className="border-border/60">
               <CardContent className="p-4">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                    Kya Sabhi Approved Hai
+                    Payment Volume
                   </span>
-                  {result.summary.all_approved ? (
-                    <ShieldCheck className="h-4 w-4 text-emerald-500" />
-                  ) : (
-                    <ShieldAlert className="h-4 w-4 text-amber-500" />
-                  )}
+                  <DollarSign className="h-4 w-4 text-blue-500" />
                 </div>
                 <div className="mt-2">
-                  <div className="text-lg font-bold flex items-center gap-2">
-                    {result.summary.all_approved ? (
-                      <span className="text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
-                        <CheckCircle2 className="h-5 w-5" />
-                        100% Approved
-                      </span>
-                    ) : (
-                      <span className="text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
-                        <AlertTriangle className="h-5 w-5" />
-                        {result.summary.pending_count + result.summary.exception_count} Unapproved
-                      </span>
-                    )}
+                  <div className="text-xl font-bold text-blue-600 dark:text-blue-400 font-mono">
+                    {formatCurrency(result.summary.total_amount > 0 ? result.summary.total_amount : (result.summary.total_transaction_amount || 0))}
                   </div>
                   <p className="text-xs text-muted-foreground mt-1">
-                    {result.summary.approved_count} Paid, {result.summary.pending_count} Pending
+                    Paid: {formatCurrency(result.summary.paid_amount)} | Due: {formatCurrency(result.summary.pending_amount)}
                   </p>
                 </div>
               </CardContent>
@@ -437,15 +620,27 @@ export function FindInvoicePage() {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab('report')}
+                onClick={() => setActiveTab('invoices')}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition ${
-                  activeTab === 'report'
+                  activeTab === 'invoices'
                     ? 'bg-background text-foreground shadow-xs'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                <Sparkles className="h-3.5 w-3.5" />
-                AI Report
+                <FileText className="h-3.5 w-3.5" />
+                Invoices ({result.invoices.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('ledger')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition ${
+                  activeTab === 'ledger'
+                    ? 'bg-background text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <Landmark className="h-3.5 w-3.5 text-emerald-500" />
+                Bank Ledger ({result.matched_transactions?.length || 0})
               </button>
               <button
                 type="button"
@@ -461,20 +656,20 @@ export function FindInvoicePage() {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab('table')}
+                onClick={() => setActiveTab('report')}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition ${
-                  activeTab === 'table'
+                  activeTab === 'report'
                     ? 'bg-background text-foreground shadow-xs'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                <FileText className="h-3.5 w-3.5" />
-                Invoices Table ({result.invoices.length})
+                <Sparkles className="h-3.5 w-3.5 text-purple-500" />
+                AI Report
               </button>
             </div>
 
             <span className="text-xs text-muted-foreground hidden sm:block">
-              {result.invoices.length} records analyzed
+              {result.invoices.length} invoices &bull; {result.matched_transactions?.length || 0} ledger records
             </span>
           </div>
 
@@ -496,7 +691,7 @@ export function FindInvoicePage() {
                 </CardHeader>
                 <CardContent className="p-4">
                   <div className="h-64 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
+                    <ChartContainer config={statusPieChartConfig} className="h-full w-full aspect-auto">
                       <PieChart>
                         <Pie
                           data={statusPieData}
@@ -512,28 +707,24 @@ export function FindInvoicePage() {
                             <Cell key={`cell-${index}`} fill={entry.color} />
                           ))}
                         </Pie>
-                        <RechartsTooltip
-                          formatter={(value: any, name: any) => [
-                            `${value} invoice(s) (${((Number(value) / result.summary.total_invoices) * 100).toFixed(1)}%)`,
-                            name,
-                          ]}
-                          contentStyle={{
-                            backgroundColor: 'rgba(255, 255, 255, 0.95)',
-                            borderRadius: '0.75rem',
-                            border: '1px solid #e2e8f0',
-                            fontSize: '0.75rem',
-                            color: '#0f172a',
-                            boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)',
-                          }}
+                        <ChartTooltip
+                          content={
+                            <ChartTooltipContent
+                              nameKey="name"
+                              formatter={(value, name) => (
+                                <div className="flex items-center gap-1.5 font-medium">
+                                  <span>{name}:</span>
+                                  <span className="font-mono">
+                                    {value} invoice(s) ({((Number(value) / result.summary.total_invoices) * 100).toFixed(1)}%)
+                                  </span>
+                                </div>
+                              )}
+                            />
+                          }
                         />
-                        <RechartsLegend
-                          verticalAlign="bottom"
-                          height={36}
-                          iconType="circle"
-                          wrapperStyle={{ fontSize: '0.75rem', paddingTop: '10px' }}
-                        />
+                        <ChartLegend content={<ChartLegendContent nameKey="name" />} />
                       </PieChart>
-                    </ResponsiveContainer>
+                    </ChartContainer>
                   </div>
                 </CardContent>
               </Card>
@@ -553,7 +744,7 @@ export function FindInvoicePage() {
                 </CardHeader>
                 <CardContent className="p-4">
                   <div className="h-64 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
+                    <ChartContainer config={amountBarChartConfig} className="h-full w-full aspect-auto">
                       <BarChart data={amountBarData} margin={{ top: 10, right: 10, left: 10, bottom: 20 }}>
                         <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
                         <XAxis
@@ -567,19 +758,21 @@ export function FindInvoicePage() {
                           tickFormatter={(val) => `$${val}`}
                           width={60}
                         />
-                        <RechartsTooltip
-                          formatter={(value: any, _name: any, item: any) => [
-                            formatCurrency(Number(value)),
-                            `Invoice ${item?.payload?.name} (${item?.payload?.vendor}) - ${item?.payload?.status?.toUpperCase()}`,
-                          ]}
-                          contentStyle={{
-                            backgroundColor: 'rgba(255, 255, 255, 0.95)',
-                            borderRadius: '0.75rem',
-                            border: '1px solid #e2e8f0',
-                            fontSize: '0.75rem',
-                            color: '#0f172a',
-                            boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)',
-                          }}
+                        <ChartTooltip
+                          content={
+                            <ChartTooltipContent
+                              formatter={(value, _name, item) => (
+                                <div className="flex flex-col gap-0.5">
+                                  <span className="font-mono font-bold text-foreground">
+                                    {formatCurrency(Number(value))}
+                                  </span>
+                                  <span className="text-[10px] text-muted-foreground">
+                                    {item?.payload?.name} ({item?.payload?.vendor}) &bull; {item?.payload?.status?.toUpperCase()}
+                                  </span>
+                                </div>
+                              )}
+                            />
+                          }
                         />
                         <Bar dataKey="amount" radius={[6, 6, 0, 0]}>
                           {amountBarData.map((entry, index) => (
@@ -587,7 +780,7 @@ export function FindInvoicePage() {
                           ))}
                         </Bar>
                       </BarChart>
-                    </ResponsiveContainer>
+                    </ChartContainer>
                   </div>
                 </CardContent>
               </Card>
@@ -714,7 +907,7 @@ export function FindInvoicePage() {
           )}
 
           {/* Detailed Invoices Table */}
-          {(activeTab === 'all' || activeTab === 'table') && result.invoices && result.invoices.length > 0 && (
+          {(activeTab === 'all' || activeTab === 'invoices') && result.invoices && result.invoices.length > 0 && (
             <Card className="border-border/60 shadow-xs">
               <CardHeader className="py-3 px-5 border-b border-border/40">
                 <div className="flex items-center justify-between">
@@ -838,19 +1031,19 @@ export function FindInvoicePage() {
           )}
 
           {/* Associated Bank Ledger Transactions */}
-          {(activeTab === 'all' || activeTab === 'table') && result.matched_transactions && result.matched_transactions.length > 0 && (
-            <Card className="border-border/60">
+          {(activeTab === 'all' || activeTab === 'ledger') && result.matched_transactions && result.matched_transactions.length > 0 && (
+            <Card className="border-border/60 shadow-xs">
               <CardHeader className="py-3 px-5 border-b border-border/40">
                 <div className="flex items-center justify-between">
                   <CardTitle className="text-sm font-semibold flex items-center gap-2">
                     <Landmark className="h-4 w-4 text-emerald-500" />
-                    Associated Bank Ledger Records ({result.matched_transactions.length})
+                    Bank Ledger Transactions ({result.matched_transactions.length})
                   </CardTitle>
                   <Link
                     to="/ledger"
                     className="text-xs text-primary font-medium hover:underline flex items-center gap-1"
                   >
-                    View Ledger <ExternalLink className="h-3 w-3" />
+                    View All in Ledger <ExternalLink className="h-3 w-3" />
                   </Link>
                 </div>
               </CardHeader>
@@ -859,39 +1052,89 @@ export function FindInvoicePage() {
                   <Table>
                     <TableHeader className="bg-muted/40 text-xs">
                       <TableRow>
-                        <TableHead className="w-24">Ref / Txn #</TableHead>
+                        <TableHead className="w-28">Txn # / Ref</TableHead>
                         <TableHead>Date</TableHead>
                         <TableHead className="text-right">Received Amount</TableHead>
-                        <TableHead>Description</TableHead>
-                        <TableHead>Reconciliation Status</TableHead>
+                        <TableHead>Description / Narrative</TableHead>
+                        <TableHead>Status</TableHead>
+                        <TableHead>Linked Invoice</TableHead>
+                        <TableHead className="text-right">Action</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody className="text-xs">
-                      {result.matched_transactions.map((tx: AISearchTransactionItem) => (
-                        <TableRow key={tx.id} className="hover:bg-muted/30">
-                          <TableCell className="font-mono text-foreground font-medium">
-                            {tx.reference_id || ('TXN-' + String(tx.id).padStart(4, '0'))}
-                          </TableCell>
-                          <TableCell className="font-mono">{tx.transaction_date}</TableCell>
-                          <TableCell className="text-right font-mono font-medium text-emerald-600 dark:text-emerald-400">
-                            {formatCurrency(tx.received_amount)}
-                          </TableCell>
-                          <TableCell className="max-w-[280px] truncate text-foreground font-medium">
-                            {tx.description}
-                          </TableCell>
-                          <TableCell>
-                            {tx.is_matched ? (
-                              <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30">
-                                Reconciled {tx.matched_invoice_id ? `INV-${String(tx.matched_invoice_id).padStart(4, '0')}` : ''}
-                              </Badge>
-                            ) : (
-                              <Badge variant="outline" className="text-muted-foreground">
-                                Unmatched
-                              </Badge>
-                            )}
-                          </TableCell>
-                        </TableRow>
-                      ))}
+                      {result.matched_transactions.map((tx: AISearchTransactionItem) => {
+                        const isQueryTarget = targetTx?.id === tx.id
+                        return (
+                          <TableRow
+                            key={tx.id}
+                            className={`hover:bg-muted/30 transition-colors ${
+                              isQueryTarget ? 'bg-emerald-500/5 dark:bg-emerald-950/20 font-medium' : ''
+                            }`}
+                          >
+                            <TableCell>
+                              <div className="flex flex-col">
+                                <span className="font-mono font-bold text-foreground flex items-center gap-1">
+                                  #{tx.id}
+                                  {isQueryTarget && (
+                                    <Badge className="bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-none text-[9px] px-1 py-0 h-4">
+                                      Match
+                                    </Badge>
+                                  )}
+                                </span>
+                                <span className="font-mono text-[11px] text-muted-foreground">
+                                  {tx.reference_id || `TXN-${tx.id}`}
+                                </span>
+                              </div>
+                            </TableCell>
+                            <TableCell className="font-mono whitespace-nowrap">
+                              {tx.transaction_date}
+                            </TableCell>
+                            <TableCell className="text-right font-mono font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                              {formatCurrency(tx.received_amount)}
+                            </TableCell>
+                            <TableCell className="max-w-[260px] truncate text-foreground" title={tx.description}>
+                              {tx.description}
+                            </TableCell>
+                            <TableCell>
+                              {tx.is_matched ? (
+                                <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 whitespace-nowrap">
+                                  Reconciled
+                                </Badge>
+                              ) : (
+                                <Badge variant="outline" className="text-amber-600 dark:text-amber-400 border-amber-500/30 whitespace-nowrap">
+                                  Available Match
+                                </Badge>
+                              )}
+                            </TableCell>
+                            <TableCell>
+                              {tx.matched_invoice_id || tx.matched_invoice_vendor ? (
+                                <div className="flex flex-col text-[11px]">
+                                  <span className="font-mono font-semibold text-foreground">
+                                    {tx.matched_invoice_id ? `INV-${String(tx.matched_invoice_id).padStart(4, '0')}` : 'Matched'}
+                                  </span>
+                                  <span className="text-muted-foreground truncate max-w-[150px]">
+                                    {tx.matched_invoice_vendor || 'Linked'} &bull; {tx.matched_invoice_amount ? formatCurrency(tx.matched_invoice_amount) : ''}
+                                  </span>
+                                </div>
+                              ) : (
+                                <span className="text-muted-foreground text-[11px] italic">Unallocated deposit</span>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-right whitespace-nowrap">
+                              <Link to="/ledger">
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-7 text-xs gap-1"
+                                >
+                                  View <ExternalLink className="h-3 w-3" />
+                                </Button>
+                              </Link>
+                            </TableCell>
+                          </TableRow>
+                        )
+                      })}
                     </TableBody>
                   </Table>
                 </div>

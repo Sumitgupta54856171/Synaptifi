@@ -27,13 +27,14 @@ import {
   Loader2,
   DollarSign,
 } from 'lucide-react'
-import { fetchLedger, createLedgerEntry } from '../services/api'
-import type { BankLedger } from '../types'
+import { fetchLedger, fetchLedgerSummary, createLedgerEntry } from '../services/api'
+import type { BankLedger, LedgerSummary } from '../types'
 import { useLazyLoad } from '../hooks/useLazyLoad'
 import { BankStatementUpload } from '../components/BankStatementUpload'
 
 export function LedgerPage() {
   const [ledgerEntries, setLedgerEntries] = useState<BankLedger[]>([])
+  const [summary, setSummary] = useState<LedgerSummary | null>(null)
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [filterMatched, setFilterMatched] = useState<'all' | 'unmatched' | 'matched'>('all')
@@ -57,8 +58,18 @@ export function LedgerPage() {
           : filterMatched === 'matched'
           ? true
           : false
-      const data = await fetchLedger(isMatchedParam)
+
+      const [data, summaryData] = await Promise.all([
+        fetchLedger(isMatchedParam, 5000),
+        fetchLedgerSummary().catch((e) => {
+          console.warn('Failed to load ledger summary:', e)
+          return null
+        }),
+      ])
       setLedgerEntries(data)
+      if (summaryData) {
+        setSummary(summaryData)
+      }
     } catch (err: unknown) {
       console.error('Failed to load bank ledger:', err)
       const msg = err instanceof Error ? err.message : 'Could not fetch bank ledger'
@@ -173,9 +184,17 @@ export function LedgerPage() {
     resetKey: `${filterMatched}-${searchTerm}`,
   })
 
-  const totalDeposits = ledgerEntries.reduce((sum, e) => sum + (e.received_amount || 0), 0)
-  const matchedCount = ledgerEntries.filter((e) => e.is_matched).length
-  const unmatchedCount = ledgerEntries.length - matchedCount
+  // Fallback calculations if summary is not yet loaded
+  const fallbackTotalDeposits = ledgerEntries.reduce((sum, e) => sum + (e.received_amount || 0), 0)
+  const fallbackMatchedCount = ledgerEntries.filter((e) => e.is_matched).length
+  const fallbackUnmatchedCount = ledgerEntries.length - fallbackMatchedCount
+
+  const displayTotalDeposits = summary ? summary.total_deposits : fallbackTotalDeposits
+  const displayTotalTransactions = summary ? summary.total_transactions : ledgerEntries.length
+  const displayUnmatchedCount = summary ? summary.unmatched_count : fallbackUnmatchedCount
+  const displayMatchedCount = summary ? summary.matched_count : fallbackMatchedCount
+  const displayUnmatchedAmount = summary ? summary.unmatched_amount : 0
+  const displayMatchedAmount = summary ? summary.matched_amount : 0
 
   return (
     <div className="space-y-8">
@@ -200,10 +219,10 @@ export function LedgerPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold tracking-tight">
-              {loading ? '—' : formatCurrency(totalDeposits)}
+              {loading && !summary ? '—' : formatCurrency(displayTotalDeposits)}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              {ledgerEntries.length} total bank transactions
+              {displayTotalTransactions} total bank transactions
             </p>
           </CardContent>
         </Card>
@@ -219,10 +238,10 @@ export function LedgerPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold tracking-tight text-amber-600 dark:text-amber-400">
-              {loading ? '—' : unmatchedCount}
+              {loading && !summary ? '—' : displayUnmatchedCount}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Eligible for autonomous agent matching
+              {formatCurrency(displayUnmatchedAmount)} unallocated deposits
             </p>
           </CardContent>
         </Card>
@@ -238,10 +257,10 @@ export function LedgerPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold tracking-tight text-emerald-600 dark:text-emerald-400">
-              {loading ? '—' : matchedCount}
+              {loading && !summary ? '—' : displayMatchedCount}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Bound to specific vendor invoice IDs
+              {formatCurrency(displayMatchedAmount)} matched to invoices
             </p>
           </CardContent>
         </Card>
@@ -372,15 +391,15 @@ export function LedgerPage() {
                   onClick={() => setFilterMatched(tab)}
                   className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition ${
                     filterMatched === tab
-                      ? 'bg-background text-foreground shadow-xs'
+                      ? 'bg-background text-foreground shadow-xs font-semibold'
                       : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   {tab === 'all'
-                    ? 'All'
+                    ? `All (${displayTotalTransactions})`
                     : tab === 'unmatched'
-                    ? 'Available (Unmatched)'
-                    : 'Matched'}
+                    ? `Available (${displayUnmatchedCount})`
+                    : `Matched (${displayMatchedCount})`}
                 </button>
               ))}
             </div>

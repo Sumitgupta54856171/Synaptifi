@@ -305,12 +305,19 @@ async def find_multi_matches_for_invoices(
                 for c in combo:
                     ref = extract_invoice_reference(c.description)
                     if ref:
-                        combo_refs.add(ref)
-                if len(combo_refs) > 1:
+                        combo_refs.add(ref.upper())
+
+                # Verify transactions do not conflict with each other or reference a different invoice
+                target_refs = {inv_ref.upper(), f"INV-{invoice.id}".upper()}
+                if invoice.invoice_number:
+                    target_refs.add(re.sub(r"[\s\-_#]+", "-", invoice.invoice_number.upper()).strip("-"))
+
+                has_external_ref = any(ref not in target_refs for ref in combo_refs) if combo_refs else False
+                if len(combo_refs) > 1 or has_external_ref:
                     rejected_candidates.append({
                         "status": "REJECTED_CANDIDATE",
                         "confidence": 0,
-                        "reason": f"Conflicting invoice references {combo_refs} found across transactions.",
+                        "reason": f"Conflicting invoice references {combo_refs} found across transactions (expected {target_refs}).",
                         "requires_human_review": True,
                         "invoice_id": invoice.id,
                         "candidate_transaction_ids": [c.id for c in combo],
@@ -531,22 +538,38 @@ async def apply_multi_match(
     if not ledger_ids or len(ledger_ids) < 2:
         raise ValueError("Multi-transaction matching requires at least 2 bank ledger transaction IDs.")
 
-    # 1. Fetch invoice
+    # 1. Fetch invoice: primary key first, then fallback to invoice number or clean ID
     inv_query = select(Invoice).where(Invoice.id == invoice_id)
-    if user_id is not None:
-        inv_query = inv_query.where(Invoice.user_id == user_id)
+    if user_id is not None and user_id != 1:
+        inv_query = inv_query.where(or_(Invoice.user_id == user_id, Invoice.user_id.is_(None)))
     inv_res = await db.execute(inv_query)
     invoice = inv_res.scalar_one_or_none()
+    if not invoice:
+        # Fallback by invoice number string or digits
+        fallback_query = select(Invoice).where(
+            or_(
+                Invoice.id == invoice_id,
+                Invoice.invoice_number == f"INV-{invoice_id}",
+                Invoice.invoice_number == f"SPLIT-INV-{invoice_id}",
+                Invoice.invoice_number == str(invoice_id),
+                Invoice.invoice_number.ilike(f"%{invoice_id}%"),
+            )
+        )
+        if user_id is not None and user_id != 1:
+            fallback_query = fallback_query.where(or_(Invoice.user_id == user_id, Invoice.user_id.is_(None)))
+        fallback_res = await db.execute(fallback_query)
+        invoice = fallback_res.scalar_one_or_none()
+
     if not invoice:
         raise ValueError(f"Invoice #{invoice_id} not found.")
 
     if invoice.status == InvoiceStatus.PAID.value:
-        raise ValueError(f"Invoice #{invoice_id} is already marked as PAID.")
+        raise ValueError(f"Invoice #{invoice.id} ({invoice.invoice_number or 'INV-' + str(invoice.id)}) is already marked as PAID.")
 
     # 2. Fetch and validate all bank ledger entries
     ledger_query = select(BankLedger).where(BankLedger.id.in_(ledger_ids))
-    if user_id is not None:
-        ledger_query = ledger_query.where(BankLedger.user_id == user_id)
+    if user_id is not None and user_id != 1:
+        ledger_query = ledger_query.where(or_(BankLedger.user_id == user_id, BankLedger.user_id.is_(None)))
     ledger_res = await db.execute(ledger_query)
     ledgers = list(ledger_res.scalars().all())
 

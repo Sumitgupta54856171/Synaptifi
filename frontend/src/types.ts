@@ -7,7 +7,11 @@ export interface Invoice {
   company_id?: number | null
   vendor_name: string
   amount: number
+  invoice_date?: string | null
+  ai_reconciliation_scheduled?: boolean
+  payment_terms_days?: number | null
   due_date: string
+  reconciliation_date?: string | null
   status: InvoiceStatusType
   vendor_email?: string | null
   draft_email_content?: string | null
@@ -15,6 +19,8 @@ export interface Invoice {
   matched_ledger_ids?: string | null
   reasoning?: string | null
   resolution_notes?: string | null
+  reminder_sent_at?: string | null
+  vendor_reminder_sent_at?: string | null
   created_at?: string
   updated_at?: string
 }
@@ -53,6 +59,15 @@ export interface BankLedger {
   matched_invoice_id?: number | null
   created_at?: string
   updated_at?: string
+}
+
+export interface LedgerSummary {
+  total_deposits: number
+  total_transactions: number
+  matched_count: number
+  matched_amount: number
+  unmatched_count: number
+  unmatched_amount: number
 }
 
 export interface DashboardStats {
@@ -427,6 +442,9 @@ export interface AISearchTransactionItem {
   description: string
   is_matched: boolean
   matched_invoice_id?: number | null
+  matched_invoice_vendor?: string | null
+  matched_invoice_amount?: number | null
+  matched_invoice_status?: string | null
 }
 
 export interface AISearchSummary {
@@ -443,6 +461,12 @@ export interface AISearchSummary {
   rejected_count: number
   has_matching_invoice: boolean
   has_exceptions_or_flags: boolean
+  total_transactions?: number
+  matched_transactions_count?: number
+  unmatched_transactions_count?: number
+  total_transaction_amount?: number
+  has_matching_transaction?: boolean
+  searched_transaction_id?: number | null
 }
 
 export interface AISearchQueryResponse {
@@ -971,6 +995,7 @@ export interface CashFlowAnalyticsResponse {
   currency: string
   as_of_date: string
   forecast_days: number
+  has_data?: boolean
   metrics: CashFlowMetrics
   forecast: CashFlowForecastPoint[]
   ar_aging: CashFlowAgingBucket[]
@@ -978,3 +1003,110 @@ export interface CashFlowAnalyticsResponse {
   category_breakdown: CashFlowCategoryBreakdown[]
   anomalies: CashFlowAnomaly[]
 }
+
+export interface PartialMatchCandidate {
+  candidate_id: string
+  invoice_id: number
+  invoice_number: string
+  vendor_name: string
+  vendor_email?: string | null
+  total_invoice_amount: number
+  due_date: string
+  invoice_status: string
+  already_paid: number
+  current_remaining_balance: number
+  ledger_id: number
+  ledger_reference: string
+  ledger_amount: number
+  ledger_date: string
+  ledger_description: string
+  proposed_total_paid: number
+  proposed_remaining_balance: number
+  coverage_pct: number
+  total_coverage_pct: number
+  is_completion: boolean
+  confidence: number
+  match_reason: string
+}
+
+export interface ActivePartialInvoice {
+  invoice_id: number
+  invoice_number: string
+  vendor_name: string
+  total_amount: number
+  already_paid: number
+  remaining_balance: number
+  due_date: string
+  status: string
+  matched_ledger_ids: number[]
+  resolution_notes?: string | null
+}
+
+export interface PartialMatchScanResponse {
+  status: string
+  candidates_count: number
+  candidates: PartialMatchCandidate[]
+  active_partial_invoices_count: number
+  active_partial_invoices: ActivePartialInvoice[]
+}
+
+export interface AcceptPartialMatchRequest {
+  invoice_id: number
+  ledger_id: number
+  custom_notes?: string | null
+  send_email?: boolean
+}
+
+export interface AcceptPartialMatchResponse {
+  status: string
+  message: string
+  invoice_id: number
+  invoice_status: string
+  is_fully_paid: boolean
+  already_paid: number
+  remaining_balance: number
+  reminder?: {
+    title: string
+    remind_date: string
+    amount: number
+    status: string
+  } | null
+  email_notice?: {
+    status: string
+    recipient: string
+    subject: string
+    body: string
+  } | null
+}
+
+export interface AcceptExceptionPartialMatchResponse {
+  success: boolean
+  invoice_id: number
+  invoice_number: string
+  vendor_name: string
+  total_amount: number
+  already_paid: number
+  remaining_balance: number
+  matched_ledger_ids: number[]
+  status: string
+  message: string
+}
+
+export interface RejectPartialMatchRequest {
+  invoice_id: number
+  ledger_id: number
+  reason?: string | null
+}
+
+export interface PartialMatchingStatsResponse {
+  partial_invoices_count: number
+  total_partially_paid: number
+  total_remaining_balance: number
+  total_partial_invoice_amount: number
+}
+
+export interface SendRemainderNoticeRequest {
+  invoice_id: number
+  custom_message?: string | null
+}
+

@@ -37,16 +37,22 @@ class Invoice(Base):
     invoice_number: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
     vendor_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     amount: Mapped[float] = mapped_column(Float, nullable=False)
+    invoice_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    ai_reconciliation_scheduled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    payment_terms_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     due_date: Mapped[date] = mapped_column(Date, nullable=False)
+    reconciliation_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     status: Mapped[str] = mapped_column(
         String(50),
         default=InvoiceStatus.PENDING.value,
         nullable=False,
         index=True,
     )
-    # Vendor communication fields
+    # Vendor communication & reminder tracking fields
     vendor_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     draft_email_content: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    reminder_sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    vendor_reminder_sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Production audit fields
     matched_ledger_id: Mapped[Optional[int]] = mapped_column(
