@@ -62,6 +62,7 @@ from models import (
     Invitation,
     Invoice,
     InvoiceStatus,
+    InvoiceTax,
     Organization,
     OrganizationMember,
     Permission,
@@ -74,6 +75,8 @@ from models import (
     TransactionStatus,
     UsageTracker,
     User,
+    Vendor,
+    FraudDetectionRecord,
     WebhookEndpoint,
 )
 from duplicate_checker import duplicate_checker_agent, check_duplicates_within_invoices
@@ -154,6 +157,10 @@ from schemas import (
     InvoiceBatchItem,
     InvoiceCreate,
     InvoiceResponse,
+    InvoiceTaxResponse,
+    InvoiceTaxItem,
+    TaxSystemStats,
+    ApplyTaxRequest,
     MergeProcessResponse,
     MultiMatchScanResponse,
     OAuthConfigResponse,
@@ -218,8 +225,30 @@ from schemas import (
     StripeCheckoutSessionResponse,
     StripePortalSessionResponse,
     CashFlowAnalyticsResponse,
+    CashFlowExplainRequest,
+    CashFlowExplainResponse,
+    CashBufferUpdateRequest,
+    FraudCheckBatchRequest,
+    FraudCheckBatchResponse,
+    FraudEvaluatedInvoice,
+    FraudDetectionSummary,
+    FraudResolveRequest,
+    FraudResolveResponse,
+    ImportCleanInvoicesRequest,
+    ImportCleanInvoicesResponse,
+    VendorCreate,
+    VendorResponse,
+    VendorUpdate,
 )
-from cash_flow_service import get_cash_flow_analytics
+from cash_flow_service import get_cash_flow_analytics, generate_ai_cfo_explanation
+from fraud_detection_service import (
+    evaluate_and_persist_fraud_batch,
+    generate_clean_invoices_csv,
+    import_clean_invoices_to_db,
+    seed_default_vendors_if_needed,
+    find_vendor_in_registry,
+    normalize_vendor_key,
+)
 
 # Configure structured logging
 logging.basicConfig(
@@ -1751,6 +1780,7 @@ async def create_invoice(
             due_d = invoice_in.due_date or inv_d or date.today()
             recon_d = None
 
+        has_tax = bool(invoice_in.tax_applied or invoice_in.tax_details or (invoice_in.subtotal is not None and invoice_in.subtotal > 0))
         new_invoice = Invoice(
             user_id=uid,
             company_id=resolved_cid,
@@ -1765,10 +1795,40 @@ async def create_invoice(
             vendor_email=invoice_in.vendor_email,
             status=invoice_in.status.value if invoice_in.status else InvoiceStatus.PENDING.value,
             resolution_notes=invoice_in.resolution_notes,
+            tax_applied=has_tax,
         )
         db.add(new_invoice)
         await db.commit()
         await db.refresh(new_invoice)
+
+        if has_tax:
+            t_sub = invoice_in.subtotal
+            t_tax = invoice_in.tax_amount
+            t_rate = invoice_in.tax_rate if invoice_in.tax_rate is not None else 18.0
+            t_type = invoice_in.tax_type or "GST"
+            if invoice_in.tax_details:
+                t_sub = invoice_in.tax_details.subtotal
+                t_tax = invoice_in.tax_details.tax_amount
+                t_rate = invoice_in.tax_details.tax_rate
+                t_type = invoice_in.tax_details.tax_type
+
+            if t_sub is None:
+                t_sub = round(invoice_in.amount / (1 + (t_rate / 100)), 2)
+            if t_tax is None:
+                t_tax = round(invoice_in.amount - t_sub, 2)
+            t_total = round(t_sub + t_tax, 2)
+
+            tax_rec = InvoiceTax(
+                invoice_id=new_invoice.id,
+                subtotal=t_sub,
+                tax_amount=t_tax,
+                total=t_total,
+                tax_type=t_type,
+                tax_rate=t_rate,
+            )
+            db.add(tax_rec)
+            await db.commit()
+            await db.refresh(new_invoice)
 
         if not new_invoice.invoice_number:
             new_invoice.invoice_number = f"INV-{new_invoice.id:04d}"
@@ -1778,7 +1838,7 @@ async def create_invoice(
         # Increment user monthly/trial invoice counter
         await increment_user_invoice_usage(uid, db, count=1)
 
-        logger.info("Created Invoice #%d (inv_num='%s') for '%s' ($%.2f) user=%d company=%s", new_invoice.id, new_invoice.invoice_number, new_invoice.vendor_name, new_invoice.amount, uid, resolved_cid)
+        logger.info("Created Invoice #%d (inv_num='%s') for '%s' ($%.2f) tax_applied=%s user=%d company=%s", new_invoice.id, new_invoice.invoice_number, new_invoice.vendor_name, new_invoice.amount, new_invoice.tax_applied, uid, resolved_cid)
         return new_invoice
     except HTTPException:
         await db.rollback()
@@ -1893,6 +1953,347 @@ async def get_invoice(
             )
 
     return invoice
+
+
+# ---------------------------------------------------------
+# Tax System Management & Invoices Register Endpoints
+# ---------------------------------------------------------
+async def prepare_tax_invoices_for_reconciliation(db: AsyncSession, user_id: Optional[int] = None) -> int:
+    """Pre-reconciliation tax adjustment: Replaces total amount with subtotal amount for all tax-applied invoices."""
+    query = select(Invoice).where(
+        Invoice.tax_applied == True,
+        Invoice.status == InvoiceStatus.PENDING.value,
+    )
+    if user_id is not None and user_id not in (0, 1):
+        query = query.where(Invoice.user_id == user_id)
+
+    res = await db.execute(query)
+    invoices = res.scalars().all()
+    updated = 0
+    for inv in invoices:
+        tax_res = await db.execute(select(InvoiceTax).where(InvoiceTax.invoice_id == inv.id))
+        tax_rec = tax_res.scalar_one_or_none()
+        if tax_rec and tax_rec.subtotal and tax_rec.subtotal > 0:
+            if abs(inv.amount - tax_rec.subtotal) > 0.001:
+                logger.info(
+                    "Tax Adjustment before AI Reconciliation for Invoice #%d (%s): replacing total $%.2f with subtotal $%.2f",
+                    inv.id, inv.invoice_number, inv.amount, tax_rec.subtotal,
+                )
+                inv.amount = round(float(tax_rec.subtotal), 2)
+                updated += 1
+    if updated > 0:
+        await db.commit()
+    return updated
+
+
+@app.get(
+    "/api/tax-system/invoices",
+    response_model=List[InvoiceTaxItem],
+    tags=["Tax System"],
+    summary="List all invoices with tax breakdown details",
+)
+async def list_tax_invoices(
+    request: Request,
+    tax_applied_only: bool = Query(False, description="Filter only invoices with tax applied"),
+    tax_type_filter: Optional[str] = Query(None, description="Filter by tax type: GST, VAT, Sales Tax"),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(5000, ge=1, le=10000),
+    db: AsyncSession = Depends(get_db),
+    current_user: Optional[Dict[str, Any]] = Depends(verify_clerk_token),
+):
+    """Retrieve all invoices with itemized tax details (subtotal, tax_amount, total, tax_type, tax_rate)."""
+    uid = get_user_id(current_user)
+    is_demo = current_user.get("is_demo_session", False) if current_user else False
+
+    if uid and uid not in (0, 1):
+        scope_condition = Invoice.user_id == uid
+    elif is_demo or uid == 1 or uid is None:
+        has_uid = await db.scalar(select(func.count(Invoice.id)).where(Invoice.user_id == uid)) if uid else 0
+        if has_uid and has_uid > 0:
+            scope_condition = Invoice.user_id == uid
+        else:
+            scope_condition = true()
+    else:
+        scope_condition = or_(Invoice.user_id == uid, Invoice.user_id.is_(None))
+
+    conditions = [scope_condition]
+    if tax_applied_only:
+        conditions.append(Invoice.tax_applied == True)
+
+    query = select(Invoice).where(*conditions).order_by(Invoice.due_date.desc(), Invoice.id.desc()).offset(skip).limit(limit)
+    res = await db.execute(query)
+    invoices = res.scalars().all()
+
+    items: List[InvoiceTaxItem] = []
+    for inv in invoices:
+        tax_res = await db.execute(select(InvoiceTax).where(InvoiceTax.invoice_id == inv.id))
+        tax_rec = tax_res.scalar_one_or_none()
+
+        has_tax = bool(inv.tax_applied and tax_rec)
+        subtotal = round(float(tax_rec.subtotal), 2) if (has_tax and tax_rec) else round(float(inv.amount), 2)
+        tax_amount = round(float(tax_rec.tax_amount), 2) if (has_tax and tax_rec) else 0.0
+        total = round(float(tax_rec.total), 2) if (has_tax and tax_rec) else round(float(inv.amount), 2)
+        tax_type = tax_rec.tax_type if (has_tax and tax_rec) else "GST"
+        tax_rate = round(float(tax_rec.tax_rate), 1) if (has_tax and tax_rec) else 0.0
+
+        if tax_type_filter and has_tax and tax_type.lower() != tax_type_filter.strip().lower():
+            continue
+
+        inv_type = (
+            f"Payment Terms (Net {inv.payment_terms_days or 30}d)"
+            if inv.ai_reconciliation_scheduled
+            else "General Invoice"
+        )
+        recon_amt = subtotal if inv.tax_applied else total
+
+        items.append(
+            InvoiceTaxItem(
+                id=tax_rec.id if tax_rec else inv.id,
+                invoice_id=inv.id,
+                invoice_number=inv.invoice_number or f"INV-{inv.id:04d}",
+                vendor_name=inv.vendor_name,
+                invoice_type=inv_type,
+                due_date=str(inv.due_date),
+                status=inv.status,
+                tax_applied=bool(inv.tax_applied),
+                subtotal=subtotal,
+                tax_amount=tax_amount,
+                total=total,
+                tax_type=tax_type,
+                tax_rate=tax_rate,
+                reconciliation_amount=recon_amt,
+                ai_reconciliation_scheduled=inv.ai_reconciliation_scheduled,
+                payment_terms_days=inv.payment_terms_days,
+                created_at=str(inv.created_at) if inv.created_at else None,
+            )
+        )
+    return items
+
+
+@app.get(
+    "/api/tax-system/stats",
+    response_model=TaxSystemStats,
+    tags=["Tax System"],
+    summary="Get aggregated tax statistics across invoices",
+)
+async def get_tax_stats(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Optional[Dict[str, Any]] = Depends(verify_clerk_token),
+):
+    """Return summary tax analytics: total tax collected, subtotal volume, breakdown by tax type, and tax-applied counts."""
+    uid = get_user_id(current_user)
+    is_demo = current_user.get("is_demo_session", False) if current_user else False
+
+    if uid and uid not in (0, 1):
+        scope_condition = Invoice.user_id == uid
+    elif is_demo or uid == 1 or uid is None:
+        has_uid = await db.scalar(select(func.count(Invoice.id)).where(Invoice.user_id == uid)) if uid else 0
+        if has_uid and has_uid > 0:
+            scope_condition = Invoice.user_id == uid
+        else:
+            scope_condition = true()
+    else:
+        scope_condition = or_(Invoice.user_id == uid, Invoice.user_id.is_(None))
+
+    inv_res = await db.execute(select(Invoice).where(scope_condition))
+    invoices = inv_res.scalars().all()
+
+    total_invoices_count = len(invoices)
+    tax_applied_count = 0
+    general_tax_count = 0
+    payment_terms_tax_count = 0
+    total_tax_amount = 0.0
+    total_subtotal_amount = 0.0
+    total_gross_amount = 0.0
+    tax_rates: List[float] = []
+    type_breakdown: Dict[str, int] = {"GST": 0, "VAT": 0, "Sales Tax": 0}
+
+    for inv in invoices:
+        if inv.tax_applied:
+            tax_res = await db.execute(select(InvoiceTax).where(InvoiceTax.invoice_id == inv.id))
+            tax_rec = tax_res.scalar_one_or_none()
+            if tax_rec:
+                tax_applied_count += 1
+                total_tax_amount += tax_rec.tax_amount
+                total_subtotal_amount += tax_rec.subtotal
+                total_gross_amount += tax_rec.total
+                if tax_rec.tax_rate > 0:
+                    tax_rates.append(tax_rec.tax_rate)
+                ttype = tax_rec.tax_type or "GST"
+                type_breakdown[ttype] = type_breakdown.get(ttype, 0) + 1
+
+                if inv.ai_reconciliation_scheduled:
+                    payment_terms_tax_count += 1
+                else:
+                    general_tax_count += 1
+            else:
+                total_gross_amount += inv.amount
+                total_subtotal_amount += inv.amount
+        else:
+            total_gross_amount += inv.amount
+            total_subtotal_amount += inv.amount
+
+    avg_rate = round(sum(tax_rates) / len(tax_rates), 1) if tax_rates else 0.0
+
+    return TaxSystemStats(
+        total_tax_amount=round(total_tax_amount, 2),
+        total_subtotal_amount=round(total_subtotal_amount, 2),
+        total_gross_amount=round(total_gross_amount, 2),
+        total_invoices_count=total_invoices_count,
+        tax_applied_count=tax_applied_count,
+        general_tax_count=general_tax_count,
+        payment_terms_tax_count=payment_terms_tax_count,
+        average_tax_rate=avg_rate,
+        tax_type_breakdown=type_breakdown,
+    )
+
+
+@app.post(
+    "/api/tax-system/invoices/{invoice_id}/apply-tax",
+    response_model=InvoiceTaxItem,
+    tags=["Tax System"],
+    summary="Apply or edit tax breakdown details for an invoice",
+)
+async def apply_invoice_tax(
+    invoice_id: int,
+    payload: ApplyTaxRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: Optional[Dict[str, Any]] = Depends(verify_clerk_token),
+):
+    """Apply tax breakdown (subtotal, tax_amount, total, tax_type, tax_rate) to an invoice.
+    Marks tax_applied = True and adjusts invoice.amount to subtotal if currently pending.
+    """
+    invoice = await db.get(Invoice, invoice_id)
+    if not invoice:
+        res = await db.execute(select(Invoice).where(or_(Invoice.id == invoice_id, Invoice.invoice_number == f"INV-{invoice_id}")))
+        invoice = res.scalar_one_or_none()
+
+    if not invoice:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Invoice #{invoice_id} not found.")
+
+    subtotal = round(float(payload.subtotal), 2)
+    tax_rate = round(float(payload.tax_rate), 1)
+    tax_type = (payload.tax_type or "GST").strip()
+
+    if payload.tax_amount is not None and payload.tax_amount >= 0:
+        tax_amount = round(float(payload.tax_amount), 2)
+    else:
+        tax_amount = round(subtotal * (tax_rate / 100.0), 2)
+
+    if payload.total is not None and payload.total >= 0:
+        total = round(float(payload.total), 2)
+    else:
+        total = round(subtotal + tax_amount, 2)
+
+    tax_res = await db.execute(select(InvoiceTax).where(InvoiceTax.invoice_id == invoice.id))
+    tax_rec = tax_res.scalar_one_or_none()
+
+    if tax_rec:
+        tax_rec.subtotal = subtotal
+        tax_rec.tax_amount = tax_amount
+        tax_rec.total = total
+        tax_rec.tax_type = tax_type
+        tax_rec.tax_rate = tax_rate
+    else:
+        tax_rec = InvoiceTax(
+            invoice_id=invoice.id,
+            subtotal=subtotal,
+            tax_amount=tax_amount,
+            total=total,
+            tax_type=tax_type,
+            tax_rate=tax_rate,
+        )
+        db.add(tax_rec)
+
+    invoice.tax_applied = True
+    if invoice.status == InvoiceStatus.PENDING.value:
+        invoice.amount = subtotal
+
+    await db.commit()
+    await db.refresh(invoice)
+    await db.refresh(tax_rec)
+
+    inv_type = (
+        f"Payment Terms (Net {invoice.payment_terms_days or 30}d)"
+        if invoice.ai_reconciliation_scheduled
+        else "General Invoice"
+    )
+
+    return InvoiceTaxItem(
+        id=tax_rec.id,
+        invoice_id=invoice.id,
+        invoice_number=invoice.invoice_number or f"INV-{invoice.id:04d}",
+        vendor_name=invoice.vendor_name,
+        invoice_type=inv_type,
+        due_date=str(invoice.due_date),
+        status=invoice.status,
+        tax_applied=True,
+        subtotal=subtotal,
+        tax_amount=tax_amount,
+        total=total,
+        tax_type=tax_type,
+        tax_rate=tax_rate,
+        reconciliation_amount=subtotal,
+        ai_reconciliation_scheduled=invoice.ai_reconciliation_scheduled,
+        payment_terms_days=invoice.payment_terms_days,
+        created_at=str(invoice.created_at) if invoice.created_at else None,
+    )
+
+
+@app.post(
+    "/api/tax-system/invoices/{invoice_id}/remove-tax",
+    response_model=InvoiceTaxItem,
+    tags=["Tax System"],
+    summary="Remove tax details from an invoice and revert to normal total",
+)
+async def remove_invoice_tax(
+    invoice_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: Optional[Dict[str, Any]] = Depends(verify_clerk_token),
+):
+    """Remove tax breakdown from an invoice and set tax_applied = False."""
+    invoice = await db.get(Invoice, invoice_id)
+    if not invoice:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Invoice #{invoice_id} not found.")
+
+    tax_res = await db.execute(select(InvoiceTax).where(InvoiceTax.invoice_id == invoice.id))
+    tax_rec = tax_res.scalar_one_or_none()
+
+    if tax_rec:
+        if invoice.status == InvoiceStatus.PENDING.value:
+            invoice.amount = round(float(tax_rec.total), 2)
+        await db.delete(tax_rec)
+
+    invoice.tax_applied = False
+    await db.commit()
+    await db.refresh(invoice)
+
+    inv_type = (
+        f"Payment Terms (Net {invoice.payment_terms_days or 30}d)"
+        if invoice.ai_reconciliation_scheduled
+        else "General Invoice"
+    )
+
+    return InvoiceTaxItem(
+        id=invoice.id,
+        invoice_id=invoice.id,
+        invoice_number=invoice.invoice_number or f"INV-{invoice.id:04d}",
+        vendor_name=invoice.vendor_name,
+        invoice_type=inv_type,
+        due_date=str(invoice.due_date),
+        status=invoice.status,
+        tax_applied=False,
+        subtotal=round(float(invoice.amount), 2),
+        tax_amount=0.0,
+        total=round(float(invoice.amount), 2),
+        tax_type="GST",
+        tax_rate=0.0,
+        reconciliation_amount=round(float(invoice.amount), 2),
+        ai_reconciliation_scheduled=invoice.ai_reconciliation_scheduled,
+        payment_terms_days=invoice.payment_terms_days,
+        created_at=str(invoice.created_at) if invoice.created_at else None,
+    )
 
 
 @app.post(
@@ -6849,12 +7250,16 @@ async def stripe_webhook_endpoint(
     "/api/cash-flow/analytics",
     response_model=CashFlowAnalyticsResponse,
     tags=["Cash Flow Intelligence"],
-    summary="Get multi-horizon predictive cash flow analytics, burn rate, and runway projections",
+    summary="Get multi-horizon predictive cash flow analytics, burn rate, 13-week forecast, and runway projections",
 )
 async def get_cash_flow_analytics_endpoint(
     request: Request,
     forecast_days: int = Query(30, description="Forecast horizon in days: 30, 60, or 90"),
+    forecast_mode: str = Query("daily", description="Forecast mode: 'daily' or '13w' (13-week rolling)"),
+    scenario: str = Query("base", description="Forecast scenario: 'base', 'conservative', 'stress', 'optimistic'"),
     consolidated: bool = Query(False, description="Consolidated multi-company analytics for organization"),
+    custom_buffer_value: Optional[float] = Query(None, description="Custom cash buffer value"),
+    custom_buffer_type: Optional[str] = Query(None, description="Custom cash buffer type: 'months_of_opex', 'fixed_amount', 'percent_of_burn'"),
     db: AsyncSession = Depends(get_db),
     current_user: Dict[str, Any] = Depends(get_current_user),
 ):
@@ -6875,9 +7280,596 @@ async def get_cash_flow_analytics_endpoint(
         user=user,
         active_company=active_company,
         forecast_days=forecast_days,
+        forecast_mode=forecast_mode,
+        scenario=scenario,
         consolidated=consolidated,
+        custom_buffer_value=custom_buffer_value,
+        custom_buffer_type=custom_buffer_type,
     )
     return analytics
+
+
+@app.post(
+    "/api/cash-flow/explain",
+    response_model=CashFlowExplainResponse,
+    tags=["Cash Flow Intelligence"],
+    summary="Generate deterministic AI CFO narrative explanation citing actual records",
+)
+async def explain_cash_flow_endpoint(
+    payload: CashFlowExplainRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    """Answer natural language treasury/cash flow queries citing verified records and explicit forecast assumptions."""
+    uid = get_user_id(current_user)
+    user_res = await db.execute(select(User).where(User.id == uid))
+    user = user_res.scalar_one_or_none()
+    if not user:
+        user_res = await db.execute(select(User).where(User.id == 1))
+        user = user_res.scalar_one_or_none()
+        if not user:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+
+    active_company = await get_active_company(request, user, db)
+
+    explanation = await generate_ai_cfo_explanation(
+        session=db,
+        user=user,
+        active_company=active_company,
+        query=payload.query,
+        horizon_days=payload.horizon_days,
+        scenario=payload.scenario,
+    )
+    return explanation
+
+
+# ---------------------------------------------------------------------------
+# Fraud Detection & AI Shield Endpoints
+# ---------------------------------------------------------------------------
+@app.post(
+    "/api/fraud-detection/upload-and-check",
+    response_model=FraudCheckBatchResponse,
+    tags=["Fraud Detection"],
+    summary="Upload invoice document or CSV, extract details via AI Vision, and run 4-tier fraud detection",
+)
+async def upload_and_check_fraud_document(
+    request: Request,
+    file: UploadFile = File(...),
+    current_user: Optional[Dict[str, Any]] = Depends(verify_clerk_token),
+    db: AsyncSession = Depends(get_db),
+):
+    """Ingests PDF, PNG, JPG, or CSV invoice file, extracts bank details, sender email,
+    Tax ID (GSTIN/EIN/VAT), and address, then evaluates against 4 fraud checks:
+    1. Vendor Impersonation (Bank Account Hijack)
+    2. Domain & Email Spoofing (Lookalike / Typosquatting Domains)
+    3. Ghost Vendors (Fake Shell Companies)
+    4. Historical Spike & Velocity Anomalies
+    """
+    uid = get_user_id(current_user)
+    user_res = await db.execute(select(User).where(User.id == uid))
+    user = user_res.scalar_one_or_none() or await db.scalar(select(User).where(User.id == 1))
+    active_company = await get_active_company(request, user, db) if user else None
+    active_company_id = active_company.id if active_company else None
+
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    allowed_fraud_exts = [".pdf", ".png", ".jpg", ".jpeg", ".csv"]
+    if ext not in allowed_fraud_exts:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported file format '{ext}'. Supported formats: PDF, PNG, JPG, JPEG, CSV.",
+        )
+
+    safe_name = f"fraud_{uuid.uuid4().hex}_{file.filename}"
+    file_path = os.path.join(TEMP_DIR, safe_name)
+
+    try:
+        with open(file_path, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+    except Exception as e:
+        logger.error("Failed to store uploaded document: %s", e)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to store uploaded document: {str(e)}",
+        )
+
+    try:
+        raw_invoices = []
+        if ext == ".csv":
+            with open(file_path, "r", encoding="utf-8-sig", errors="ignore") as f:
+                reader = csv.DictReader(f)
+                for row in reader:
+                    # Case-insensitive column matcher
+                    c_row = {k.strip().lower(): v.strip() for k, v in row.items() if k}
+                    vendor = (
+                        c_row.get("vendor name")
+                        or c_row.get("vendor")
+                        or c_row.get("supplier")
+                        or c_row.get("biller")
+                        or "Unknown Vendor"
+                    )
+                    amt_str = (
+                        c_row.get("total amount")
+                        or c_row.get("amount")
+                        or c_row.get("total")
+                        or c_row.get("balance")
+                        or "0.0"
+                    )
+                    clean_amt = float(re.sub(r"[^\d.]", "", amt_str) or 0.0)
+                    inv_num = (
+                        c_row.get("invoice number")
+                        or c_row.get("invoice_number")
+                        or c_row.get("invoice #")
+                        or c_row.get("inv #")
+                    )
+                    due_d = (
+                        c_row.get("due date")
+                        or c_row.get("due_date")
+                        or c_row.get("date")
+                        or date.today().isoformat()
+                    )
+                    email = (
+                        c_row.get("email")
+                        or c_row.get("sender email")
+                        or c_row.get("sender_email")
+                        or c_row.get("vendor_email")
+                    )
+                    bank_acc = (
+                        c_row.get("bank account")
+                        or c_row.get("bank_account")
+                        or c_row.get("account number")
+                        or c_row.get("account_number")
+                    )
+                    routing = (
+                        c_row.get("routing number")
+                        or c_row.get("routing_number")
+                        or c_row.get("routing")
+                        or c_row.get("ifsc")
+                    )
+                    tax_id = (
+                        c_row.get("tax id")
+                        or c_row.get("tax_id")
+                        or c_row.get("ein")
+                        or c_row.get("gstin")
+                        or c_row.get("vat")
+                    )
+                    address = (
+                        c_row.get("address")
+                        or c_row.get("physical address")
+                        or c_row.get("physical_address")
+                    )
+
+                    raw_invoices.append({
+                        "vendor_name": vendor,
+                        "amount": clean_amt,
+                        "invoice_number": inv_num,
+                        "due_date": due_d,
+                        "invoice_date": due_d,
+                        "sender_email": email,
+                        "bank_account_number": bank_acc,
+                        "bank_routing_number": routing,
+                        "tax_id": tax_id,
+                        "physical_address": address,
+                    })
+        else:
+            # PDF / PNG / JPG extraction via PyMuPDF + AI Vision
+            loop = asyncio.get_running_loop()
+            extracted = await loop.run_in_executor(None, extract_invoices_from_document, file_path)
+            for inv in extracted:
+                raw_invoices.append({
+                    "vendor_name": (inv.vendor_name or "Unknown Vendor").strip(),
+                    "amount": round(float(inv.amount), 2),
+                    "due_date": inv.due_date,
+                    "invoice_date": getattr(inv, "invoice_date", inv.due_date),
+                    "invoice_number": inv.invoice_number,
+                    "sender_email": getattr(inv, "sender_email", None),
+                    "bank_account_number": getattr(inv, "bank_account_number", None),
+                    "bank_routing_number": getattr(inv, "bank_routing_number", None),
+                    "bank_name": getattr(inv, "bank_name", None),
+                    "tax_id": getattr(inv, "tax_id", None),
+                    "physical_address": getattr(inv, "physical_address", None),
+                })
+
+        if not raw_invoices:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Could not extract any invoice records from the uploaded document.",
+            )
+
+        result = await evaluate_and_persist_fraud_batch(
+            session=db,
+            invoices=raw_invoices,
+            user_id=uid,
+            company_id=active_company_id,
+            filename=file.filename,
+        )
+        return result
+
+    finally:
+        if os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except OSError:
+                pass
+
+
+@app.post(
+    "/api/fraud-detection/check-invoices",
+    response_model=FraudCheckBatchResponse,
+    tags=["Fraud Detection"],
+    summary="Evaluate a JSON batch of invoices for fraud signals",
+)
+async def check_invoices_for_fraud_endpoint(
+    payload: FraudCheckBatchRequest,
+    request: Request,
+    current_user: Optional[Dict[str, Any]] = Depends(verify_clerk_token),
+    db: AsyncSession = Depends(get_db),
+):
+    """Runs all 4 fraud detection checks on user-submitted invoice items."""
+    uid = get_user_id(current_user)
+    user_res = await db.execute(select(User).where(User.id == uid))
+    user = user_res.scalar_one_or_none() or await db.scalar(select(User).where(User.id == 1))
+    active_company = await get_active_company(request, user, db) if user else None
+    active_company_id = active_company.id if active_company else None
+
+    result = await evaluate_and_persist_fraud_batch(
+        session=db,
+        invoices=payload.invoices,
+        user_id=uid,
+        company_id=active_company_id,
+        filename="Manual Batch",
+    )
+    return result
+
+
+@app.post(
+    "/api/fraud-detection/scan-db-invoices",
+    response_model=FraudCheckBatchResponse,
+    tags=["Fraud Detection"],
+    summary="Scan all existing pending database invoices for fraud anomalies",
+)
+async def scan_db_invoices_for_fraud(
+    request: Request,
+    current_user: Optional[Dict[str, Any]] = Depends(verify_clerk_token),
+    db: AsyncSession = Depends(get_db),
+):
+    """Scans all pending invoices currently in PostgreSQL against verified vendor baselines."""
+    uid = get_user_id(current_user)
+    user_res = await db.execute(select(User).where(User.id == uid))
+    user = user_res.scalar_one_or_none() or await db.scalar(select(User).where(User.id == 1))
+    active_company = await get_active_company(request, user, db) if user else None
+    active_company_id = active_company.id if active_company else None
+
+    stmt = select(Invoice).where(
+        Invoice.status == InvoiceStatus.PENDING.value
+    ).order_by(Invoice.id.desc()).limit(100)
+
+    if uid:
+        stmt = stmt.where(or_(Invoice.user_id == uid, Invoice.user_id == None))
+    if active_company_id:
+        stmt = stmt.where(Invoice.company_id == active_company_id)
+
+    res = await db.execute(stmt)
+    invoices = res.scalars().all()
+
+    raw_items = []
+    for inv in invoices:
+        raw_items.append({
+            "vendor_name": inv.vendor_name,
+            "amount": inv.amount,
+            "invoice_number": inv.invoice_number or f"INV-{inv.id}",
+            "due_date": inv.due_date.isoformat() if inv.due_date else date.today().isoformat(),
+            "invoice_date": inv.invoice_date.isoformat() if inv.invoice_date else None,
+            "sender_email": inv.vendor_email,
+        })
+
+    result = await evaluate_and_persist_fraud_batch(
+        session=db,
+        invoices=raw_items,
+        user_id=uid,
+        company_id=active_company_id,
+        filename="Database Pending Invoices",
+    )
+    return result
+
+
+@app.get(
+    "/api/fraud-detection/records",
+    response_model=List[FraudEvaluatedInvoice],
+    tags=["Fraud Detection"],
+    summary="Retrieve previously audited fraud detection records",
+)
+async def get_fraud_detection_records(
+    request: Request,
+    status_filter: Optional[str] = Query(None, description="clean, quarantined, flagged_spoofed_sender, flagged_ghost_vendor, flagged_anomaly"),
+    current_user: Optional[Dict[str, Any]] = Depends(verify_clerk_token),
+    db: AsyncSession = Depends(get_db),
+):
+    """Returns persistent audit log of fraud evaluations."""
+    uid = get_user_id(current_user)
+    user_res = await db.execute(select(User).where(User.id == uid))
+    user = user_res.scalar_one_or_none() or await db.scalar(select(User).where(User.id == 1))
+    active_company = await get_active_company(request, user, db) if user else None
+    active_company_id = active_company.id if active_company else None
+
+    stmt = select(FraudDetectionRecord).order_by(FraudDetectionRecord.id.desc()).limit(200)
+
+    if uid:
+        stmt = stmt.where(or_(FraudDetectionRecord.user_id == uid, FraudDetectionRecord.user_id == None))
+    if active_company_id:
+        stmt = stmt.where(FraudDetectionRecord.company_id == active_company_id)
+    if status_filter:
+        stmt = stmt.where(FraudDetectionRecord.status == status_filter)
+
+    res = await db.execute(stmt)
+    records = res.scalars().all()
+
+    output = []
+    for r in records:
+        signals_list = []
+        if r.fraud_signals:
+            try:
+                sig_raw = json.loads(r.fraud_signals)
+                for s in sig_raw:
+                    signals_list.append(FraudDetectionSignal(**s))
+            except Exception:
+                pass
+
+        output.append(
+            FraudEvaluatedInvoice(
+                id=r.id,
+                invoice_number=r.invoice_number,
+                vendor_name=r.vendor_name,
+                amount=r.amount,
+                invoice_date=r.invoice_date.isoformat() if r.invoice_date else None,
+                due_date=r.due_date.isoformat() if r.due_date else None,
+                sender_email=r.sender_email,
+                sender_domain=r.sender_domain,
+                bank_account_number=r.bank_account_number,
+                bank_routing_number=r.bank_routing_number,
+                tax_id=r.tax_id,
+                physical_address=r.physical_address,
+                status=r.status,
+                risk_level=r.risk_level,
+                risk_score=r.risk_score,
+                is_clean=r.status in ("clean", "resolved_clean"),
+                signals=signals_list,
+                reason=r.reason or "Evaluation complete.",
+                recommendations=[r.remediation_notes] if r.remediation_notes else [],
+                created_at=r.created_at.isoformat() if r.created_at else None,
+            )
+        )
+    return output
+
+
+@app.post(
+    "/api/fraud-detection/resolve/{record_id}",
+    response_model=FraudResolveResponse,
+    tags=["Fraud Detection"],
+    summary="CFO resolution for a flagged or quarantined invoice",
+)
+async def resolve_fraud_record(
+    record_id: int,
+    payload: FraudResolveRequest,
+    current_user: Optional[Dict[str, Any]] = Depends(verify_clerk_token),
+    db: AsyncSession = Depends(get_db),
+):
+    """Allows authorized financial reviewer to Quarantine, Approve as Clean, or Dismiss an invoice."""
+    res = await db.execute(select(FraudDetectionRecord).where(FraudDetectionRecord.id == record_id))
+    record = res.scalar_one_or_none()
+    if not record:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Fraud record #{record_id} not found.")
+
+    if payload.action == "quarantine":
+        record.status = "quarantined"
+        record.risk_level = "CRITICAL"
+        record.risk_score = 95.0
+        msg = f"Invoice #{record.invoice_number or record_id} quarantined. Payment blocked."
+    elif payload.action == "approve_clean":
+        record.status = "resolved_clean"
+        record.risk_level = "LOW"
+        record.risk_score = 0.0
+        msg = f"Invoice #{record.invoice_number or record_id} approved as verified clean."
+    elif payload.action == "dismiss":
+        record.status = "dismissed"
+        msg = f"Alert for Invoice #{record.invoice_number or record_id} dismissed."
+    else:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unknown action '{payload.action}'.")
+
+    if payload.notes:
+        record.remediation_notes = (record.remediation_notes or "") + f" [Resolved: {payload.notes}]"
+
+    await db.commit()
+    await db.refresh(record)
+
+    eval_out = FraudEvaluatedInvoice(
+        id=record.id,
+        invoice_number=record.invoice_number,
+        vendor_name=record.vendor_name,
+        amount=record.amount,
+        invoice_date=record.invoice_date.isoformat() if record.invoice_date else None,
+        due_date=record.due_date.isoformat() if record.due_date else None,
+        sender_email=record.sender_email,
+        sender_domain=record.sender_domain,
+        bank_account_number=record.bank_account_number,
+        bank_routing_number=record.bank_routing_number,
+        tax_id=record.tax_id,
+        physical_address=record.physical_address,
+        status=record.status,
+        risk_level=record.risk_level,
+        risk_score=record.risk_score,
+        is_clean=record.status in ("clean", "resolved_clean"),
+        signals=[],
+        reason=record.reason or "",
+        recommendations=[record.remediation_notes] if record.remediation_notes else [],
+        created_at=record.created_at.isoformat() if record.created_at else None,
+    )
+
+    return FraudResolveResponse(success=True, message=msg, record=eval_out)
+
+
+@app.get(
+    "/api/fraud-detection/export-clean-csv",
+    tags=["Fraud Detection"],
+    summary="Download RFC 4180 CSV containing ONLY verified correct invoices",
+)
+async def export_clean_invoices_csv_endpoint(
+    request: Request,
+    current_user: Optional[Dict[str, Any]] = Depends(verify_clerk_token),
+    db: AsyncSession = Depends(get_db),
+):
+    """Streams an RFC 4180 CSV file containing ONLY verified correct invoices (clean or resolved_clean).
+    Exact format directly uploadable to the Invoices page.
+    """
+    uid = get_user_id(current_user)
+    user_res = await db.execute(select(User).where(User.id == uid))
+    user = user_res.scalar_one_or_none() or await db.scalar(select(User).where(User.id == 1))
+    active_company = await get_active_company(request, user, db) if user else None
+    active_company_id = active_company.id if active_company else None
+
+    csv_data, filename = await generate_clean_invoices_csv(
+        session=db,
+        user_id=uid,
+        company_id=active_company_id,
+    )
+
+    return StreamingResponse(
+        io.StringIO(csv_data),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.post(
+    "/api/fraud-detection/import-clean-invoices",
+    response_model=ImportCleanInvoicesResponse,
+    tags=["Fraud Detection"],
+    summary="1-Click batch import of verified clean invoices to Invoices page",
+)
+async def import_clean_invoices_endpoint(
+    payload: ImportCleanInvoicesRequest,
+    request: Request,
+    current_user: Optional[Dict[str, Any]] = Depends(verify_clerk_token),
+    db: AsyncSession = Depends(get_db),
+):
+    """Pushes verified clean invoices directly into PostgreSQL invoices table with pending status."""
+    uid = get_user_id(current_user)
+    user_res = await db.execute(select(User).where(User.id == uid))
+    user = user_res.scalar_one_or_none() or await db.scalar(select(User).where(User.id == 1))
+    active_company = await get_active_company(request, user, db) if user else None
+    active_company_id = active_company.id if active_company else None
+
+    count, message = await import_clean_invoices_to_db(
+        session=db,
+        user_id=uid,
+        company_id=active_company_id,
+        records_to_import=payload.records,
+    )
+    return ImportCleanInvoicesResponse(success=True, imported_count=count, message=message)
+
+
+@app.get(
+    "/api/fraud-detection/vendors",
+    response_model=List[VendorResponse],
+    tags=["Fraud Detection"],
+    summary="List trusted registered vendors for bank and domain validation",
+)
+async def get_registered_vendors(
+    request: Request,
+    current_user: Optional[Dict[str, Any]] = Depends(verify_clerk_token),
+    db: AsyncSession = Depends(get_db),
+):
+    """Returns all vendors in the verification directory."""
+    uid = get_user_id(current_user)
+    user_res = await db.execute(select(User).where(User.id == uid))
+    user = user_res.scalar_one_or_none() or await db.scalar(select(User).where(User.id == 1))
+    active_company = await get_active_company(request, user, db) if user else None
+    active_company_id = active_company.id if active_company else None
+
+    await seed_default_vendors_if_needed(db, uid, active_company_id)
+
+    stmt = select(Vendor).order_by(Vendor.name.asc())
+    if uid:
+        stmt = stmt.where(or_(Vendor.user_id == uid, Vendor.user_id == None))
+    if active_company_id:
+        stmt = stmt.where(Vendor.company_id == active_company_id)
+
+    res = await db.execute(stmt)
+    vendors = res.scalars().all()
+    return vendors
+
+
+@app.post(
+    "/api/fraud-detection/vendors",
+    response_model=VendorResponse,
+    tags=["Fraud Detection"],
+    summary="Add or update a trusted vendor in the registry",
+)
+async def create_or_update_vendor(
+    payload: VendorCreate,
+    request: Request,
+    current_user: Optional[Dict[str, Any]] = Depends(verify_clerk_token),
+    db: AsyncSession = Depends(get_db),
+):
+    """Registers a trusted vendor with bank account, routing, official domain, and Tax ID."""
+    uid = get_user_id(current_user)
+    user_res = await db.execute(select(User).where(User.id == uid))
+    user = user_res.scalar_one_or_none() or await db.scalar(select(User).where(User.id == 1))
+    active_company = await get_active_company(request, user, db) if user else None
+    active_company_id = active_company.id if active_company else None
+
+    norm = normalize_vendor_key(payload.name)
+    stmt = select(Vendor).where(
+        or_(
+            func.lower(Vendor.name) == payload.name.lower().strip(),
+            Vendor.normalized_name == norm,
+        )
+    )
+    if uid:
+        stmt = stmt.where(or_(Vendor.user_id == uid, Vendor.user_id == None))
+    res = await db.execute(stmt)
+    existing = res.scalars().first()
+
+    if existing:
+        existing.official_domain = payload.official_domain or existing.official_domain
+        existing.official_email = payload.official_email or existing.official_email
+        existing.bank_name = payload.bank_name or existing.bank_name
+        existing.bank_account_number = payload.bank_account_number or existing.bank_account_number
+        existing.bank_routing_number = payload.bank_routing_number or existing.bank_routing_number
+        existing.tax_id = payload.tax_id or existing.tax_id
+        existing.physical_address = payload.physical_address or existing.physical_address
+        existing.is_po_box = payload.is_po_box
+        existing.historical_avg_amount = payload.historical_avg_amount or existing.historical_avg_amount
+        existing.historical_invoice_count = payload.historical_invoice_count or existing.historical_invoice_count
+        await db.commit()
+        await db.refresh(existing)
+        return existing
+
+    new_v = Vendor(
+        name=payload.name,
+        normalized_name=norm,
+        official_domain=payload.official_domain,
+        official_email=payload.official_email,
+        bank_name=payload.bank_name,
+        bank_account_number=payload.bank_account_number,
+        bank_routing_number=payload.bank_routing_number,
+        bank_iban=payload.bank_iban,
+        bank_swift=payload.bank_swift,
+        tax_id=payload.tax_id,
+        physical_address=payload.physical_address,
+        is_po_box=payload.is_po_box,
+        historical_avg_amount=payload.historical_avg_amount,
+        historical_invoice_count=payload.historical_invoice_count,
+        is_trusted=payload.is_trusted,
+        user_id=uid,
+        company_id=active_company_id,
+    )
+    db.add(new_v)
+    await db.commit()
+    await db.refresh(new_v)
+    return new_v
+
+
 
 
 

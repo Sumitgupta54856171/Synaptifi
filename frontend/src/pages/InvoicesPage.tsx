@@ -371,7 +371,7 @@ export function InvoicesPage() {
   })
 
   return (
-    <div className="space-y-8">
+    <div className="workspace-page space-y-8">
       {/* Header */}
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-foreground">Vendor Invoices</h1>

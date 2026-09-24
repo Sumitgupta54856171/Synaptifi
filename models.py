@@ -89,6 +89,9 @@ class Invoice(Base):
         index=True,
     )
 
+    # Tax system fields
+    tax_applied: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+
     # Relationships
     user: Mapped[Optional["User"]] = relationship(
         "User",
@@ -105,9 +108,56 @@ class Invoice(Base):
         foreign_keys=[matched_ledger_id],
         lazy="selectin",
     )
+    tax_details: Mapped[Optional["InvoiceTax"]] = relationship(
+        "InvoiceTax",
+        back_populates="invoice",
+        uselist=False,
+        lazy="selectin",
+        cascade="all, delete-orphan",
+    )
 
     def __repr__(self) -> str:
-        return f"<Invoice(id={self.id}, vendor='{self.vendor_name}', amount={self.amount}, status='{self.status}', user_id={self.user_id}, company_id={self.company_id})>"
+        return f"<Invoice(id={self.id}, vendor='{self.vendor_name}', amount={self.amount}, status='{self.status}', tax_applied={self.tax_applied}, user_id={self.user_id}, company_id={self.company_id})>"
+
+
+class InvoiceTax(Base):
+    """Represents tax breakdown details for an invoice (subtotal, tax_amount, total, tax_type, tax_rate)."""
+
+    __tablename__ = "invoice_taxes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
+    invoice_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("invoices.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    subtotal: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    tax_amount: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    total: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    tax_type: Mapped[str] = mapped_column(String(50), nullable=False, default="GST")
+    tax_rate: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    # Relationships
+    invoice: Mapped["Invoice"] = relationship(
+        "Invoice",
+        back_populates="tax_details",
+    )
+
+    def __repr__(self) -> str:
+        return f"<InvoiceTax(id={self.id}, invoice_id={self.invoice_id}, subtotal={self.subtotal}, tax_amount={self.tax_amount}, total={self.total}, tax_type='{self.tax_type}', tax_rate={self.tax_rate}%)>"
 
 
 class BankLedger(Base):
@@ -901,6 +951,117 @@ class StripeProcessedEvent(Base):
 
     def __repr__(self) -> str:
         return f"<StripeProcessedEvent(event_id='{self.stripe_event_id}', type='{self.event_type}')>"
+
+
+class Vendor(Base):
+    """Trusted/registered vendor profiles for bank verification, domain validation, and fraud detection."""
+
+    __tablename__ = "vendors"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    normalized_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    official_domain: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    official_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    bank_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    bank_account_number: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    bank_routing_number: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    bank_iban: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    bank_swift: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    tax_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    physical_address: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    is_po_box: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    historical_avg_amount: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    historical_invoice_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_trusted: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    user_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    company_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("companies.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    def __repr__(self) -> str:
+        return f"<Vendor(id={self.id}, name='{self.name}', domain='{self.official_domain}', bank_acc='{self.bank_account_number}')>"
+
+
+class FraudDetectionRecord(Base):
+    """Persistent audit log of evaluated invoices, detected fraud signals, and resolution states."""
+
+    __tablename__ = "fraud_detection_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
+    invoice_number: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
+    vendor_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    amount: Mapped[float] = mapped_column(Float, nullable=False)
+    invoice_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    due_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    sender_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    sender_domain: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    bank_account_number: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    bank_routing_number: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    tax_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    physical_address: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    status: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        default="clean",
+        index=True,
+    )  # "clean", "quarantined", "flagged_spoofed_sender", "flagged_ghost_vendor", "flagged_anomaly", "resolved_clean"
+    risk_level: Mapped[str] = mapped_column(String(50), nullable=False, default="LOW")
+    risk_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    fraud_signals: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    remediation_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    user_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    company_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("companies.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    def __repr__(self) -> str:
+        return f"<FraudDetectionRecord(id={self.id}, vendor='{self.vendor_name}', status='{self.status}', risk='{self.risk_level}')>"
+
 
 
 

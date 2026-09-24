@@ -223,7 +223,7 @@ export function BillingPage() {
   const isLimitReached = status?.is_limit_reached ?? false
 
   return (
-    <div className="space-y-8 pb-12">
+    <div className="workspace-page space-y-8 pb-12">
       {/* Header Banner */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 dark:border-zinc-800 pb-6">
         <div>

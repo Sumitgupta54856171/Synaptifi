@@ -248,7 +248,7 @@ export function DashboardPage() {
   }, [invoices])
 
   return (
-    <div className="space-y-6">
+    <div className="workspace-page space-y-6">
       {/* 1. Executive CFO Header & Quick Controls */}
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 pb-2 border-b border-border/60">
         <div className="space-y-1">

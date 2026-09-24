@@ -397,7 +397,7 @@ export function ReconciliationPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="workspace-page space-y-6">
       {/* Top Banner & AI Reconciliation Trigger Bar */}
       <Card className="shadow-xs border-border/80 bg-card text-card-foreground p-4 sm:p-6 rounded-2xl">
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">

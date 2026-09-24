@@ -259,7 +259,7 @@ export default function SupportPage() {
   })
 
   return (
-    <div className="space-y-6 max-w-6xl mx-auto pb-12">
+    <div className="workspace-page support-page space-y-6 max-w-6xl mx-auto pb-12">
       {/* Header Banner */}
       <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 border border-slate-800 text-white rounded-2xl p-6 sm:p-8 shadow-xl relative overflow-hidden">
         <div className="absolute -right-12 -bottom-12 w-64 h-64 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none" />
@@ -297,11 +297,11 @@ export default function SupportPage() {
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex border-b border-slate-200 bg-white rounded-xl p-1 shadow-xs">
+      <div className="flex overflow-x-auto border-b border-border bg-card rounded-xl p-1 shadow-xs">
         <button
           type="button"
           onClick={() => setActiveTab('chat')}
-          className={`flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg font-medium text-xs sm:text-sm transition-all ${
+          className={`min-w-max flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg font-medium text-xs sm:text-sm transition-all ${
             activeTab === 'chat'
               ? 'bg-indigo-600 text-white shadow-sm'
               : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'

@@ -19,6 +19,7 @@ class InvoiceBase(BaseModel):
     vendor_reminder_sent_at: Optional[datetime] = Field(default=None, description="Timestamp of overdue reminder sent to vendor")
     vendor_email: Optional[str] = Field(default=None, description="Vendor contact email address")
     user_id: Optional[int] = Field(default=None, description="User ID owner")
+    tax_applied: bool = Field(default=False, description="Whether tax is applied to this invoice")
 
     @model_validator(mode="before")
     @classmethod
@@ -67,6 +68,67 @@ class InvoiceBase(BaseModel):
         return data
 
 
+class InvoiceTaxBase(BaseModel):
+    subtotal: float = Field(..., description="Net invoice subtotal amount before tax")
+    tax_amount: float = Field(..., description="Calculated or extracted tax amount")
+    total: float = Field(..., description="Gross total invoice amount (subtotal + tax_amount)")
+    tax_type: str = Field(default="GST", description="Tax type: GST, VAT, Sales Tax, etc.")
+    tax_rate: float = Field(default=0.0, description="Tax rate percentage (e.g. 18 for 18%)")
+
+
+class InvoiceTaxCreate(InvoiceTaxBase):
+    pass
+
+
+class InvoiceTaxResponse(InvoiceTaxBase):
+    id: int
+    invoice_id: int
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ApplyTaxRequest(BaseModel):
+    subtotal: float = Field(..., ge=0, description="Net invoice subtotal amount before tax")
+    tax_amount: Optional[float] = Field(default=None, ge=0, description="Calculated tax amount. If omitted, computed from tax_rate")
+    total: Optional[float] = Field(default=None, ge=0, description="Gross total amount. If omitted, computed as subtotal + tax_amount")
+    tax_type: str = Field(default="GST", description="Tax category (e.g. GST, VAT, Sales Tax)")
+    tax_rate: float = Field(default=18.0, ge=0, description="Tax rate percentage, e.g. 18")
+
+
+class InvoiceTaxItem(BaseModel):
+    id: int
+    invoice_id: int
+    invoice_number: str
+    vendor_name: str
+    invoice_type: str
+    due_date: str
+    status: str
+    tax_applied: bool
+    subtotal: float
+    tax_amount: float
+    total: float
+    tax_type: str
+    tax_rate: float
+    reconciliation_amount: float
+    ai_reconciliation_scheduled: bool
+    payment_terms_days: Optional[int] = None
+    created_at: Optional[str] = None
+
+
+class TaxSystemStats(BaseModel):
+    total_tax_amount: float
+    total_subtotal_amount: float
+    total_gross_amount: float
+    total_invoices_count: int
+    tax_applied_count: int
+    general_tax_count: int
+    payment_terms_tax_count: int
+    average_tax_rate: float
+    tax_type_breakdown: Dict[str, int]
+
+
 class InvoiceCreate(InvoiceBase):
     status: Optional[InvoiceStatus] = Field(
         default=InvoiceStatus.PENDING,
@@ -76,6 +138,11 @@ class InvoiceCreate(InvoiceBase):
         default=None,
         description="Optional initial notes or remarks",
     )
+    tax_details: Optional[InvoiceTaxCreate] = None
+    subtotal: Optional[float] = None
+    tax_amount: Optional[float] = None
+    tax_type: Optional[str] = None
+    tax_rate: Optional[float] = None
 
 
 class InvoiceResponse(InvoiceBase):
@@ -87,6 +154,8 @@ class InvoiceResponse(InvoiceBase):
     matched_ledger_ids: Optional[str] = None
     reasoning: Optional[str] = None
     resolution_notes: Optional[str] = None
+    tax_applied: bool = False
+    tax_details: Optional[InvoiceTaxResponse] = None
     created_at: datetime
     updated_at: datetime
 
@@ -1162,8 +1231,30 @@ class StripePortalSessionResponse(BaseModel):
 
 
 # ============================================================================
-# CASH FLOW INTELLIGENCE SCHEMAS
+# CASH FLOW INTELLIGENCE & PREDICTIVE TREASURY SCHEMAS
 # ============================================================================
+
+class ScenarioAssumptions(BaseModel):
+    scenario_name: str = Field(default="base", description="'base', 'conservative', 'stress', or 'optimistic'")
+    collection_delay_days: int = Field(default=0, description="Assumed average delay in customer collection tranches")
+    collection_realization_rate: float = Field(default=1.0, description="Collection realization multiplier (e.g. 0.85 = 15% haircut)")
+    opex_adjustment_rate: float = Field(default=1.0, description="Operational expenditure multiplier (e.g. 1.10 = 10% cost expansion)")
+    unexpected_expense: float = Field(default=0.0, description="Discretionary or emergency liquidity shock buffer")
+    description: str = Field(default="", description="Narrative summary of scenario assumptions")
+
+
+class CashFlowTraceItem(BaseModel):
+    id: str
+    date: str
+    amount: float
+    flow_type: str = Field(..., description="'inflow' or 'outflow'")
+    category: str = Field(..., description="'operating', 'investing', 'financing', or 'unclassified'")
+    source_type: str = Field(..., description="'invoice', 'bank_ledger', 'scheduled_obligation', 'baseline_trend', 'recurring_opex'")
+    source_ref: Optional[str] = None
+    description: str
+    confidence: str = Field(default="HIGH", description="'HIGH', 'MEDIUM', or 'LOW'")
+    notes: Optional[str] = None
+
 
 class CashFlowForecastPoint(BaseModel):
     date: str
@@ -1174,7 +1265,34 @@ class CashFlowForecastPoint(BaseModel):
     net_cash_flow: float
     projected_balance: float
     conservative_balance: float
+    stress_balance: float = 0.0
     optimistic_balance: float
+    operating_inflow: float = 0.0
+    operating_outflow: float = 0.0
+    investing_inflow: float = 0.0
+    investing_outflow: float = 0.0
+    financing_inflow: float = 0.0
+    financing_outflow: float = 0.0
+    confidence: str = "HIGH"
+    trace_items: List[CashFlowTraceItem] = Field(default_factory=list)
+
+
+class WeeklyCashFlowSummary(BaseModel):
+    week_number: int
+    start_date: str
+    end_date: str
+    opening_cash: float
+    operating_inflows: float
+    operating_outflows: float
+    investing_cash_flow: float
+    financing_cash_flow: float
+    net_cash_flow: float
+    closing_cash: float
+    cash_buffer: float
+    buffer_surplus_deficit: float
+    is_buffer_breached: bool = False
+    confidence: str = "HIGH"
+    items_count: int = 0
 
 
 class CashFlowAgingBucket(BaseModel):
@@ -1186,22 +1304,84 @@ class CashFlowAgingBucket(BaseModel):
 
 class CashFlowAnomaly(BaseModel):
     id: str
+    risk_type: str = Field(default="liquidity_risk", description="Categorical risk identifier")
     severity: str = Field(..., description="'critical', 'warning', 'info', or 'success'")
     title: str
     description: str
-    impact_amount: Optional[float] = None
+    trigger: str = Field(default="", description="Precise technical trigger rule")
+    affected_amount: Optional[float] = None
+    affected_date: Optional[str] = None
+    evidence: str = Field(default="", description="Deterministic financial evidence supporting this detection")
     recommended_action: str
     action_type: Optional[str] = None
 
 
 class CashFlowCategoryBreakdown(BaseModel):
     category: str
+    classification: str = Field(default="operating", description="'operating', 'investing', 'financing', or 'unclassified'")
     inflow: float
     outflow: float
     net: float
 
 
+class ForecastVariancePoint(BaseModel):
+    date: str
+    period_label: str
+    forecast_inflow: float
+    actual_inflow: float
+    inflow_variance: float
+    inflow_variance_pct: float
+    forecast_outflow: float
+    actual_outflow: float
+    outflow_variance: float
+    outflow_variance_pct: float
+    net_variance: float
+    explanation: str
+    source_transactions: List[str] = Field(default_factory=list)
+
+
+class CashFlowAccuracyMetrics(BaseModel):
+    horizon_30d_accuracy_pct: Optional[float] = None
+    horizon_60d_accuracy_pct: Optional[float] = None
+    horizon_90d_accuracy_pct: Optional[float] = None
+    horizon_13w_accuracy_pct: Optional[float] = None
+    mape_pct: Optional[float] = None
+    status: str = Field(default="insufficient_historical_data", description="'sufficient_data' or 'insufficient_historical_data'")
+    data_points_count: int = 0
+    notes: str = ""
+
+
+class CashBufferConfig(BaseModel):
+    buffer_type: str = Field(default="months_of_opex", description="'months_of_opex', 'fixed_amount', or 'percent_of_burn'")
+    buffer_value: float = Field(default=1.5, description="Multiplier or fixed amount")
+    calculated_buffer_amount: float
+    label: str = "Configured Cash Buffer"
+
+
+class DataQualityReport(BaseModel):
+    data_quality_score: int = Field(default=100, description="0 to 100 quality confidence score")
+    status: str = Field(default="healthy", description="'healthy', 'warning', or 'critical'")
+    has_authoritative_bank_balance: bool = False
+    unclassified_transactions_count: int = 0
+    unclassified_transactions_amount: float = 0.0
+    invoices_without_due_date_count: int = 0
+    duplicate_transactions_detected: int = 0
+    stale_bank_feed_days: Optional[int] = None
+    diagnostic_messages: List[str] = Field(default_factory=list)
+
+
 class CashFlowMetrics(BaseModel):
+    # Distinct Cash Position & Flow Breakdown
+    current_cash_position: float
+    cash_position_label: str = Field(default="Estimated Cash Position", description="'Authoritative Bank Balance' or 'Estimated Cash Position'")
+    is_cash_position_estimated: bool = True
+    opening_balance: float = 0.0
+    total_cash_inflows: float = 0.0
+    total_cash_outflows: float = 0.0
+    net_cash_flow: float = 0.0
+    projected_closing_cash: float = 0.0
+
+    # Backwards-compatible legacy fields
     current_cash_balance: float
     total_inflows_30d: float
     total_outflows_30d: float
@@ -1210,12 +1390,25 @@ class CashFlowMetrics(BaseModel):
     runway_months: Optional[float] = None
     runway_days: Optional[int] = None
     is_runway_infinite: bool = False
+    runway_display_text: str = ""
     safety_reserve_threshold: float
     days_to_safety_breach: Optional[int] = None
-    dso_days: float = 0.0
-    dpo_days: float = 0.0
+    dso_days: Optional[float] = None
+    dso_status: str = "insufficient_data"
+    dpo_days: Optional[float] = None
+    dpo_status: str = "insufficient_data"
+
+    # Outflow Granularity: Actual vs Expected vs Scheduled
+    actual_outflow_30d: float = 0.0
+    expected_outflow_30d: float = 0.0
+    scheduled_outflow_30d: float = 0.0
+    unclassified_flow_amount: float = 0.0
+
+    # Invoice Balances
     pending_invoices_count: int = 0
     pending_invoices_amount: float = 0.0
+    scheduled_invoices_count: int = 0
+    scheduled_invoices_amount: float = 0.0
     overdue_invoices_count: int = 0
     overdue_invoices_amount: float = 0.0
 
@@ -1226,10 +1419,179 @@ class CashFlowAnalyticsResponse(BaseModel):
     currency: str = "USD"
     as_of_date: str
     forecast_days: int = 30
+    forecast_mode: str = Field(default="daily", description="'daily' or '13w'")
+    scenario: str = Field(default="base", description="'base', 'conservative', 'stress', or 'optimistic'")
+    scenario_assumptions: ScenarioAssumptions
     has_data: bool = True
     metrics: CashFlowMetrics
     forecast: List[CashFlowForecastPoint]
+    weekly_forecast: List[WeeklyCashFlowSummary] = Field(default_factory=list)
     ar_aging: List[CashFlowAgingBucket]
+    ar_status_message: Optional[str] = None
     ap_aging: List[CashFlowAgingBucket]
     category_breakdown: List[CashFlowCategoryBreakdown]
     anomalies: List[CashFlowAnomaly]
+    variance_analysis: List[ForecastVariancePoint] = Field(default_factory=list)
+    accuracy_metrics: CashFlowAccuracyMetrics
+    cash_buffer_config: CashBufferConfig
+    data_quality: DataQualityReport
+    generated_at: str
+    forecast_version: str = "2.0-continuous"
+
+
+class CashFlowExplainRequest(BaseModel):
+    query: str = Field(..., min_length=2, description="CFO natural language question about cash forecast")
+    horizon_days: int = Field(default=30, ge=7, le=90)
+    scenario: str = Field(default="base")
+
+
+class CashFlowExplainResponse(BaseModel):
+    query: str
+    as_of_date: str
+    executive_summary: str
+    detailed_answer: str
+    facts: List[str] = Field(default_factory=list, description="Verified actual historical financial observations")
+    predictions: List[str] = Field(default_factory=list, description="Forward-looking forecast projections with assumptions")
+    citations: List[Dict[str, Any]] = Field(default_factory=list, description="Source invoices and ledger records referenced")
+    key_drivers: List[str] = Field(default_factory=list)
+    recommended_actions: List[str] = Field(default_factory=list)
+
+
+class CashBufferUpdateRequest(BaseModel):
+    buffer_type: str = Field(..., description="'months_of_opex', 'fixed_amount', or 'percent_of_burn'")
+    buffer_value: float = Field(..., ge=0.0, description="Multiplier (e.g. 1.5) or fixed currency amount (e.g. 500000)")
+
+
+# ---------------------------------------------------------------------------
+# Fraud Detection & Vendor Registry Schemas
+# ---------------------------------------------------------------------------
+class VendorBase(BaseModel):
+    name: str = Field(..., min_length=1, max_length=255, description="Vendor business name")
+    official_domain: Optional[str] = Field(default=None, description="Official domain (e.g. cloudflare.com)")
+    official_email: Optional[str] = Field(default=None, description="Official verified email address")
+    bank_name: Optional[str] = Field(default=None, description="Verified bank or depository name")
+    bank_account_number: Optional[str] = Field(default=None, description="Verified bank account number")
+    bank_routing_number: Optional[str] = Field(default=None, description="Verified ABA routing or IFSC code")
+    bank_iban: Optional[str] = Field(default=None)
+    bank_swift: Optional[str] = Field(default=None)
+    tax_id: Optional[str] = Field(default=None, description="Verified Tax ID (EIN, GSTIN, VAT)")
+    physical_address: Optional[str] = Field(default=None, description="Verified physical street address")
+    is_po_box: bool = Field(default=False)
+    historical_avg_amount: float = Field(default=0.0, ge=0.0)
+    historical_invoice_count: int = Field(default=0, ge=0)
+    is_trusted: bool = Field(default=True)
+
+
+class VendorCreate(VendorBase):
+    pass
+
+
+class VendorUpdate(BaseModel):
+    name: Optional[str] = None
+    official_domain: Optional[str] = None
+    official_email: Optional[str] = None
+    bank_name: Optional[str] = None
+    bank_account_number: Optional[str] = None
+    bank_routing_number: Optional[str] = None
+    tax_id: Optional[str] = None
+    physical_address: Optional[str] = None
+    is_po_box: Optional[bool] = None
+    historical_avg_amount: Optional[float] = None
+    historical_invoice_count: Optional[int] = None
+    is_trusted: Optional[bool] = None
+
+
+class VendorResponse(VendorBase):
+    id: int
+    normalized_name: str
+    user_id: Optional[int] = None
+    company_id: Optional[int] = None
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class FraudDetectionSignal(BaseModel):
+    signal_type: str = Field(..., description="'bank_account_hijack', 'domain_email_spoofing', 'ghost_vendor_shell', or 'volume_anomaly'")
+    name: str = Field(..., description="Human-readable title")
+    severity: str = Field(..., description="'CRITICAL', 'HIGH', 'MEDIUM', or 'LOW'")
+    triggered: bool = Field(..., description="True if anomaly or fraud condition met")
+    description: str = Field(..., description="Audit evidence details")
+    evidence: Dict[str, Any] = Field(default_factory=dict, description="Extracted vs expected values")
+
+
+class FraudEvaluatedInvoice(BaseModel):
+    id: Optional[int] = None
+    invoice_number: Optional[str] = None
+    vendor_name: str
+    amount: float
+    invoice_date: Optional[str] = None
+    due_date: Optional[str] = None
+    sender_email: Optional[str] = None
+    sender_domain: Optional[str] = None
+    registered_domain: Optional[str] = None
+    bank_name: Optional[str] = None
+    bank_account_number: Optional[str] = None
+    registered_bank_account: Optional[str] = None
+    bank_routing_number: Optional[str] = None
+    registered_routing_number: Optional[str] = None
+    tax_id: Optional[str] = None
+    registered_tax_id: Optional[str] = None
+    physical_address: Optional[str] = None
+    status: str = Field(default="clean", description="'clean', 'quarantined', 'flagged_spoofed_sender', 'flagged_ghost_vendor', 'flagged_anomaly', or 'resolved_clean'")
+    risk_level: str = Field(default="LOW", description="'CRITICAL', 'HIGH', 'MEDIUM', or 'LOW'")
+    risk_score: float = Field(default=0.0, ge=0.0, le=100.0)
+    is_clean: bool = True
+    signals: List[FraudDetectionSignal] = Field(default_factory=list)
+    reason: str = Field(default="All fraud and spoofing checks passed successfully.")
+    recommendations: List[str] = Field(default_factory=list)
+    created_at: Optional[str] = None
+
+
+class FraudDetectionSummary(BaseModel):
+    total_scanned: int = 0
+    clean_count: int = 0
+    quarantined_count: int = 0
+    flagged_count: int = 0
+    bank_impersonation_count: int = 0
+    domain_spoofing_count: int = 0
+    ghost_vendor_count: int = 0
+    volume_anomaly_count: int = 0
+    clean_amount: float = 0.0
+    quarantined_amount: float = 0.0
+
+
+class FraudCheckBatchRequest(BaseModel):
+    invoices: List[Dict[str, Any]] = Field(..., description="List of raw or extracted invoice dictionaries")
+
+
+class FraudCheckBatchResponse(BaseModel):
+    success: bool
+    filename: Optional[str] = None
+    message: str
+    summary: FraudDetectionSummary
+    invoices: List[FraudEvaluatedInvoice]
+
+
+class FraudResolveRequest(BaseModel):
+    action: str = Field(..., description="'quarantine', 'approve_clean', or 'dismiss'")
+    notes: Optional[str] = Field(default=None)
+
+
+class FraudResolveResponse(BaseModel):
+    success: bool
+    message: str
+    record: FraudEvaluatedInvoice
+
+
+class ImportCleanInvoicesRequest(BaseModel):
+    records: Optional[List[Dict[str, Any]]] = Field(default=None, description="Clean records to import into invoices table. If omitted, imports all currently clean records.")
+
+
+class ImportCleanInvoicesResponse(BaseModel):
+    success: bool
+    imported_count: int
+    message: str
+
+

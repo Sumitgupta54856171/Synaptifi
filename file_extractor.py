@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from database import DATABASE_URL
-from models import Invoice, InvoiceStatus
+from models import Invoice, InvoiceStatus, InvoiceTax
 
 logger = logging.getLogger("autocfo.extractor")
 
@@ -48,6 +48,17 @@ class ExtractedInvoice(BaseModel):
     description: Optional[str] = Field(default=None, description="Line-item description or service description")
     service_period: Optional[str] = Field(default=None, description="Service period if stated")
     po_number: Optional[str] = Field(default=None, description="Purchase order or reference number")
+    tax_applied: Optional[bool] = Field(default=False, description="Whether tax was detected/applied")
+    subtotal: Optional[float] = Field(default=None, description="Invoice subtotal before tax")
+    tax_amount: Optional[float] = Field(default=None, description="Extracted tax amount")
+    tax_type: Optional[str] = Field(default="GST", description="Tax type: GST, VAT, Sales Tax")
+    tax_rate: Optional[float] = Field(default=0.0, description="Tax rate percentage")
+    bank_name: Optional[str] = Field(default=None, description="Extracted bank or financial institution name")
+    bank_account_number: Optional[str] = Field(default=None, description="Extracted bank account number, IBAN or payment account")
+    bank_routing_number: Optional[str] = Field(default=None, description="Extracted routing number, ABA, IFSC code or SWIFT BIC")
+    sender_email: Optional[str] = Field(default=None, description="Extracted sender, remittance, or billing email address")
+    tax_id: Optional[str] = Field(default=None, description="Extracted vendor Tax ID, GSTIN, EIN, or VAT registration number")
+    physical_address: Optional[str] = Field(default=None, description="Extracted vendor physical street address or mailing address")
 
 
 class InvoiceBatchExtraction(BaseModel):
@@ -129,11 +140,121 @@ def _fallback_regex_page_extractor(text: str, filename: str, page_num: int) -> E
             except Exception:
                 pass
 
+    # Extract tax details
+    tax_amount = None
+    tax_rate = 0.0
+    tax_type = "GST"
+    subtotal = None
+    tax_applied = False
+
+    tax_matches = re.findall(
+        r"(?:GST|VAT|Tax|Sales\s+Tax)\s*(?:[@\s(]*(\d+(?:\.\d+)?)\s*%?\s*\)?)?\s*[:$]?\s*\$?\s*(\d{1,6}(?:,\d{3})*(?:\.\d{2}))",
+        text,
+        re.I,
+    )
+    if tax_matches:
+        try:
+            matched_rate_str, matched_tax_str = tax_matches[-1]
+            t_amt = float(matched_tax_str.replace(",", ""))
+            if t_amt > 0:
+                tax_amount = t_amt
+                tax_applied = True
+                if matched_rate_str:
+                    tax_rate = float(matched_rate_str)
+        except Exception:
+            pass
+
+    subtotal_matches = re.findall(
+        r"(?:subtotal|sub-total|sub\s+total|net\s+amount)\s*[:$]?\s*\$?\s*(\d{1,6}(?:,\d{3})*(?:\.\d{2}))",
+        text,
+        re.I,
+    )
+    if subtotal_matches:
+        try:
+            subtotal = float(subtotal_matches[-1].replace(",", ""))
+        except Exception:
+            pass
+
+    if "vat" in text.lower():
+        tax_type = "VAT"
+    elif "sales tax" in text.lower():
+        tax_type = "Sales Tax"
+    else:
+        tax_type = "GST"
+
+    if not tax_applied and subtotal is not None and subtotal > 0 and amount > subtotal:
+        tax_amount = round(amount - subtotal, 2)
+        tax_applied = True
+
+    if tax_applied:
+        if subtotal is None or subtotal <= 0:
+            subtotal = max(0.0, round(amount - (tax_amount or 0.0), 2))
+        if tax_rate <= 0 and subtotal > 0 and tax_amount:
+            tax_rate = round((tax_amount / subtotal) * 100, 1)
+
+    # Extract fraud detection fields: bank account, routing number, email, tax ID, address
+    bank_account_number = None
+    bank_routing_number = None
+    bank_name = None
+    sender_email = None
+    tax_id = None
+    physical_address = None
+
+    # Bank account
+    acc_match = re.search(r"(?:account\s*(?:no\.?|num(?:ber)?|#)|a/c\s*(?:no\.?|#)?|iban)\s*[:\-]?\s*([A-Za-z0-9\-\s]{6,34})", text, re.I)
+    if acc_match:
+        bank_account_number = acc_match.group(1).strip()
+
+    # Routing / IFSC / SWIFT
+    routing_match = re.search(r"(?:routing\s*(?:no\.?|num(?:ber)?|#)?|aba|ifsc(?:\s*code)?|swift(?:\s*bic)?)\s*[:\-]?\s*([A-Za-z0-9]{4,11})", text, re.I)
+    if routing_match:
+        bank_routing_number = routing_match.group(1).strip()
+
+    # Bank Name
+    bank_name_match = re.search(r"(?:bank\s*name|bank|depository)\s*[:\-]?\s*([A-Za-z0-9\s,.-]{3,50})", text, re.I)
+    if bank_name_match:
+        bank_name = bank_name_match.group(1).strip()
+
+    # Email
+    email_match = re.search(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b", text)
+    if email_match:
+        sender_email = email_match.group(1).strip()
+
+    # Tax ID (GSTIN, US EIN, VAT)
+    gstin_match = re.search(r"\b\d{2}[A-Z]{5}\d{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}\b", text)
+    ein_match = re.search(r"\b\d{2}-\d{7}\b", text)
+    general_tax_match = re.search(r"(?:tax\s*id|ein|vat(?:\s*no\.?|#)?|gstin?)\s*[:\-]?\s*([A-Za-z0-9\-]{5,20})", text, re.I)
+    if gstin_match:
+        tax_id = gstin_match.group(0).strip()
+    elif ein_match:
+        tax_id = ein_match.group(0).strip()
+    elif general_tax_match:
+        tax_id = general_tax_match.group(1).strip()
+
+    # Physical Address / PO Box
+    po_box_match = re.search(r"\b(?:p\.?\s*o\.?\s*box|post\s+office\s+box|pmb)\s*#?\s*\d+[^\n\r]*", text, re.I)
+    addr_match = re.search(r"(?:address|remit\s+to|bill\s+from|physical\s+address)\s*[:\-]?\s*([^\n\r]+)", text, re.I)
+    if po_box_match:
+        physical_address = po_box_match.group(0).strip()
+    elif addr_match:
+        physical_address = addr_match.group(1).strip()
+
     return ExtractedInvoice(
         vendor_name=vendor,
         amount=round(amount, 2),
         due_date=due_date,
         page_number=page_num,
+        tax_applied=tax_applied,
+        subtotal=round(subtotal, 2) if subtotal is not None else None,
+        tax_amount=round(tax_amount, 2) if tax_amount is not None else None,
+        tax_type=tax_type,
+        tax_rate=tax_rate,
+        bank_name=bank_name,
+        bank_account_number=bank_account_number,
+        bank_routing_number=bank_routing_number,
+        sender_email=sender_email,
+        tax_id=tax_id,
+        physical_address=physical_address,
     )
 
 
@@ -198,9 +319,9 @@ def _extract_single_page_invoice(
         if text and len(text.strip()) > 20:
             system_msg = SystemMessage(
                 content=(
-                    f"You are an enterprise CFO auditor. Extract the vendor name, total amount due, "
-                    f"and payment due date from Page {page_num} of this invoice document. "
-                    f"Format due_date strictly as YYYY-MM-DD."
+                    f"You are an enterprise CFO fraud detection & invoice auditor. Extract the vendor name, total amount due, "
+                    f"payment due date (YYYY-MM-DD), invoice number, bank name, bank account number, bank routing/IFSC/SWIFT number, "
+                    f"sender email, vendor Tax ID (GSTIN/EIN/VAT), and physical street address from Page {page_num} of this invoice document."
                 )
             )
             human_msg = HumanMessage(content=f"Document Page {page_num} Text:\n\n{text}")
@@ -219,8 +340,9 @@ def _extract_single_page_invoice(
                         {
                             "type": "text",
                             "text": (
-                                f"Extract vendor_name, total amount, and due_date (YYYY-MM-DD) "
-                                f"from this invoice document image (Page {page_num})."
+                                f"Extract vendor_name, total amount, due_date (YYYY-MM-DD), invoice_number, "
+                                f"bank_name, bank_account_number, bank_routing_number, sender_email, "
+                                f"tax_id (GST/EIN/VAT), and physical_address from this invoice document image (Page {page_num})."
                             ),
                         },
                         {
@@ -875,8 +997,25 @@ async def _save_invoices_to_db(
                     due_date=parsed_date,
                     status=InvoiceStatus.PENDING.value,
                     reasoning=f"Extracted via PyMuPDF + AI Vision{page_info} from '{original_file_name}'.",
+                    tax_applied=bool(item.tax_applied),
                 )
                 session.add(new_invoice)
+                await session.flush()
+
+                if item.tax_applied and (item.subtotal is not None or item.tax_amount is not None):
+                    sub = round(float(item.subtotal if item.subtotal is not None else (item.amount - (item.tax_amount or 0.0))), 2)
+                    tax_amt = round(float(item.tax_amount if item.tax_amount is not None else (item.amount - sub)), 2)
+                    rate = round(float(item.tax_rate if item.tax_rate else ((tax_amt / max(1.0, sub)) * 100)), 1)
+                    tax_entry = InvoiceTax(
+                        invoice_id=new_invoice.id,
+                        subtotal=sub,
+                        tax_amount=tax_amt,
+                        total=round(float(item.amount), 2),
+                        tax_type=item.tax_type or "GST",
+                        tax_rate=rate,
+                    )
+                    session.add(tax_entry)
+
                 saved_records.append(new_invoice)
 
             await session.commit()

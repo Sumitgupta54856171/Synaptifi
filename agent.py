@@ -27,7 +27,7 @@ from langgraph.prebuilt import create_react_agent
 from sqlalchemy import func, select
 
 from database import AsyncSessionLocal
-from models import BankLedger, Invoice, InvoiceStatus
+from models import BankLedger, Invoice, InvoiceStatus, InvoiceTax
 from shortfall_evaluator import evaluate_shortfall_5_layers, ShortfallEvaluationResult
 from payment_terms_service import process_payment_terms_reminders
 
@@ -770,6 +770,26 @@ async def run_autonomous_agent(
     _current_special_instructions.set(special_instructions)
     _current_expected_fee_pct.set(expected_fee_pct)
     _current_max_fee_amount.set(max_fee_amount)
+
+    # 0. Pre-Reconciliation Tax Replacement: For tax-applied invoices, replace total amount with subtotal amount
+    async with AsyncSessionLocal() as session:
+        tax_inv_query = select(Invoice).where(
+            Invoice.tax_applied == True,
+            Invoice.status == InvoiceStatus.PENDING.value,
+        )
+        if user_id is not None and user_id not in (0, 1):
+            tax_inv_query = tax_inv_query.where(Invoice.user_id == user_id)
+        tax_res = await session.execute(tax_inv_query)
+        for tax_inv in tax_res.scalars().all():
+            tax_rec = await session.scalar(select(InvoiceTax).where(InvoiceTax.invoice_id == tax_inv.id))
+            if tax_rec and tax_rec.subtotal and tax_rec.subtotal > 0:
+                if abs(tax_inv.amount - tax_rec.subtotal) > 0.001:
+                    logger.info(
+                        "Tax Pre-Reconciliation: Replacing total $%.2f with subtotal $%.2f for Invoice #%d (%s)",
+                        tax_inv.amount, tax_rec.subtotal, tax_inv.id, tax_inv.invoice_number
+                    )
+                    tax_inv.amount = round(float(tax_rec.subtotal), 2)
+        await session.commit()
 
     # 1. Fetch current pending invoices count and IDs
     async with AsyncSessionLocal() as session:
