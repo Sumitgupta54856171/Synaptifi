@@ -28,6 +28,7 @@ import {
   TrendingUp,
   Percent,
   Search,
+  Receipt,
 } from 'lucide-react'
 import { CompanySwitcher } from './CompanySwitcher'
 import { useAuth } from '../context/AuthContext'
@@ -94,6 +95,7 @@ export function SidebarNav({
     { to: '/cash-flow', label: 'Cash Flow', icon: TrendingUp, badge: 'AI', badgeVariant: 'default', category: 'CORE FINANCE' },
     { to: '/invoices', label: 'Invoices', icon: FileText, category: 'CORE FINANCE' },
     { to: '/ledger', label: 'Bank Ledger', icon: Landmark, category: 'CORE FINANCE' },
+    { to: '/tax-system', label: 'Tax System', icon: Receipt, badge: 'Tax', badgeVariant: 'secondary', category: 'CORE FINANCE' },
     {
       to: '/reconciliation',
       label: 'AI Reconciliation',
@@ -132,6 +134,14 @@ export function SidebarNav({
       icon: ShieldAlert,
       badge: 'Audit',
       badgeVariant: 'outline',
+      category: 'AI RECONCILIATION',
+    },
+    {
+      to: '/fraud-detection',
+      label: 'Fraud Detection',
+      icon: ShieldCheck,
+      badge: 'Shield',
+      badgeVariant: 'default',
       category: 'AI RECONCILIATION',
     },
     {

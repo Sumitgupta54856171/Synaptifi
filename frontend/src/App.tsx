@@ -17,6 +17,8 @@ import { AlertsPage } from './pages/AlertsPage'
 import { RemindersPage } from './pages/RemindersPage'
 import { BillingPage } from './pages/BillingPage'
 import { CashFlowPage } from './pages/CashFlowPage'
+import { TaxSystemPage } from './pages/TaxSystemPage'
+import { FraudDetectionPage } from './pages/FraudDetectionPage'
 import DocsPage from './pages/DocsPage'
 import SupportPage from './pages/SupportPage'
 import { CompaniesPage } from './pages/CompaniesPage'
@@ -92,10 +94,12 @@ function AuthenticatedLayout() {
             <Route path="/search" element={<FindInvoicePage />} />
             <Route path="/invoices" element={<InvoicesPage />} />
             <Route path="/ledger" element={<LedgerPage />} />
+            <Route path="/tax-system" element={<TaxSystemPage />} />
             <Route path="/split-reconciliation" element={<SplitReconciliationPage />} />
             <Route path="/partial-matching" element={<PartialMatchingPage />} />
             <Route path="/partial-reconciliation" element={<PartialMatchingPage />} />
             <Route path="/duplicates" element={<DuplicateReviewDashboard />} />
+            <Route path="/fraud-detection" element={<FraudDetectionPage />} />
             <Route path="/alerts" element={<AlertsPage />} />
             <Route path="/reminders" element={<RemindersPage />} />
             <Route path="/merge" element={<FileMergePage />} />

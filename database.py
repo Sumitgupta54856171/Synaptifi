@@ -151,15 +151,94 @@ async def init_db() -> None:
             await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_transactions_company_id ON transactions(company_id);"))
             await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_reminders_company_id ON reminders(company_id);"))
 
+            # Tax System migration
+            await conn.execute(text("ALTER TABLE invoices ADD COLUMN IF NOT EXISTS tax_applied BOOLEAN DEFAULT FALSE;"))
+            await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_invoices_tax_applied ON invoices(tax_applied);"))
+            await conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS invoice_taxes (
+                    id SERIAL PRIMARY KEY,
+                    invoice_id INTEGER NOT NULL UNIQUE REFERENCES invoices(id) ON DELETE CASCADE,
+                    subtotal DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                    tax_amount DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                    total DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                    tax_type VARCHAR(50) NOT NULL DEFAULT 'GST',
+                    tax_rate DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                );
+            """))
+            await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_invoice_taxes_invoice_id ON invoice_taxes(invoice_id);"))
+
+            # Fraud Detection & Vendor Registry migration
+            await conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS vendors (
+                    id SERIAL PRIMARY KEY,
+                    name VARCHAR(255) NOT NULL,
+                    normalized_name VARCHAR(255) NOT NULL,
+                    official_domain VARCHAR(255),
+                    official_email VARCHAR(255),
+                    bank_name VARCHAR(255),
+                    bank_account_number VARCHAR(100),
+                    bank_routing_number VARCHAR(100),
+                    bank_iban VARCHAR(100),
+                    bank_swift VARCHAR(100),
+                    tax_id VARCHAR(100),
+                    physical_address TEXT,
+                    is_po_box BOOLEAN NOT NULL DEFAULT FALSE,
+                    historical_avg_amount DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                    historical_invoice_count INTEGER NOT NULL DEFAULT 0,
+                    is_trusted BOOLEAN NOT NULL DEFAULT TRUE,
+                    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+                    company_id INTEGER REFERENCES companies(id) ON DELETE SET NULL,
+                    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                );
+            """))
+            await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_vendors_normalized_name ON vendors(normalized_name);"))
+            await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_vendors_user_id ON vendors(user_id);"))
+            await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_vendors_company_id ON vendors(company_id);"))
+
+            await conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS fraud_detection_records (
+                    id SERIAL PRIMARY KEY,
+                    invoice_number VARCHAR(100),
+                    vendor_name VARCHAR(255) NOT NULL,
+                    amount DOUBLE PRECISION NOT NULL,
+                    invoice_date DATE,
+                    due_date DATE,
+                    sender_email VARCHAR(255),
+                    sender_domain VARCHAR(255),
+                    bank_account_number VARCHAR(100),
+                    bank_routing_number VARCHAR(100),
+                    tax_id VARCHAR(100),
+                    physical_address TEXT,
+                    status VARCHAR(50) NOT NULL DEFAULT 'clean',
+                    risk_level VARCHAR(50) NOT NULL DEFAULT 'LOW',
+                    risk_score DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                    fraud_signals TEXT,
+                    reason TEXT,
+                    remediation_notes TEXT,
+                    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+                    company_id INTEGER REFERENCES companies(id) ON DELETE SET NULL,
+                    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                );
+            """))
+            await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_fraud_detection_records_status ON fraud_detection_records(status);"))
+            await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_fraud_detection_records_user_id ON fraud_detection_records(user_id);"))
+
             # Ensure default values on existing users
             await conn.execute(text("UPDATE users SET current_plan_id = 'trial' WHERE current_plan_id IS NULL;"))
             await conn.execute(text("UPDATE users SET subscription_status = 'trialing' WHERE subscription_status IS NULL;"))
 
-            # Backfill existing legacy records to user 1 (default admin CFO)
-            await conn.execute(text("UPDATE invoices SET user_id = 1 WHERE user_id IS NULL;"))
-            await conn.execute(text("UPDATE bank_ledger SET user_id = 1 WHERE user_id IS NULL;"))
-            await conn.execute(text("UPDATE transactions SET user_id = 1 WHERE user_id IS NULL;"))
-            await conn.execute(text("UPDATE reminders SET user_id = 1 WHERE user_id IS NULL;"))
+            # Safely backfill legacy records only if an existing user is present
+            first_user_res = await conn.execute(text("SELECT id FROM users ORDER BY id ASC LIMIT 1;"))
+            first_uid = first_user_res.scalar_one_or_none()
+            if first_uid:
+                await conn.execute(text(f"UPDATE invoices SET user_id = {first_uid} WHERE user_id IS NULL;"))
+                await conn.execute(text(f"UPDATE bank_ledger SET user_id = {first_uid} WHERE user_id IS NULL;"))
+                await conn.execute(text(f"UPDATE transactions SET user_id = {first_uid} WHERE user_id IS NULL;"))
+                await conn.execute(text(f"UPDATE reminders SET user_id = {first_uid} WHERE user_id IS NULL;"))
         except Exception as exc:
             import logging
             logging.getLogger("autocfo.database").warning("Database migration non-fatal warning: %s", exc)

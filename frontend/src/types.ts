@@ -21,6 +21,8 @@ export interface Invoice {
   resolution_notes?: string | null
   reminder_sent_at?: string | null
   vendor_reminder_sent_at?: string | null
+  tax_applied?: boolean
+  tax_details?: InvoiceTaxResponse | null
   created_at?: string
   updated_at?: string
 }
@@ -934,6 +936,28 @@ export interface StripePortalSessionResponse {
   customer_id: string
 }
 
+export interface ScenarioAssumptions {
+  scenario_name: 'base' | 'conservative' | 'stress' | 'optimistic'
+  collection_delay_days: number
+  collection_realization_rate: number
+  opex_adjustment_rate: number
+  unexpected_expense: number
+  description: string
+}
+
+export interface CashFlowTraceItem {
+  id: string
+  date: string
+  amount: number
+  flow_type: 'inflow' | 'outflow'
+  category: 'operating' | 'investing' | 'financing' | 'unclassified'
+  source_type: string
+  source_ref?: string | null
+  description: string
+  confidence: 'HIGH' | 'MEDIUM' | 'LOW'
+  notes?: string | null
+}
+
 export interface CashFlowForecastPoint {
   date: string
   day_offset: number
@@ -943,7 +967,34 @@ export interface CashFlowForecastPoint {
   net_cash_flow: number
   projected_balance: number
   conservative_balance: number
+  stress_balance?: number
   optimistic_balance: number
+  operating_inflow?: number
+  operating_outflow?: number
+  investing_inflow?: number
+  investing_outflow?: number
+  financing_inflow?: number
+  financing_outflow?: number
+  confidence?: 'HIGH' | 'MEDIUM' | 'LOW'
+  trace_items?: CashFlowTraceItem[]
+}
+
+export interface WeeklyCashFlowSummary {
+  week_number: number
+  start_date: string
+  end_date: string
+  opening_cash: number
+  operating_inflows: number
+  operating_outflows: number
+  investing_cash_flow: number
+  financing_cash_flow: number
+  net_cash_flow: number
+  closing_cash: number
+  cash_buffer: number
+  buffer_surplus_deficit: number
+  is_buffer_breached: boolean
+  confidence: 'HIGH' | 'MEDIUM' | 'LOW'
+  items_count: number
 }
 
 export interface CashFlowAgingBucket {
@@ -955,22 +1006,82 @@ export interface CashFlowAgingBucket {
 
 export interface CashFlowAnomaly {
   id: string
+  risk_type?: string
   severity: 'critical' | 'warning' | 'info' | 'success'
   title: string
   description: string
-  impact_amount?: number | null
+  trigger?: string
+  affected_amount?: number | null
+  affected_date?: string | null
+  evidence?: string
   recommended_action: string
   action_type?: string | null
 }
 
 export interface CashFlowCategoryBreakdown {
   category: string
+  classification?: 'operating' | 'investing' | 'financing' | 'unclassified'
   inflow: number
   outflow: number
   net: number
 }
 
+export interface ForecastVariancePoint {
+  date: string
+  period_label: string
+  forecast_inflow: number
+  actual_inflow: number
+  inflow_variance: number
+  inflow_variance_pct: number
+  forecast_outflow: number
+  actual_outflow: number
+  outflow_variance: number
+  outflow_variance_pct: number
+  net_variance: number
+  explanation: string
+  source_transactions: string[]
+}
+
+export interface CashFlowAccuracyMetrics {
+  horizon_30d_accuracy_pct?: number | null
+  horizon_60d_accuracy_pct?: number | null
+  horizon_90d_accuracy_pct?: number | null
+  horizon_13w_accuracy_pct?: number | null
+  mape_pct?: number | null
+  status: 'sufficient_data' | 'insufficient_historical_data'
+  data_points_count: number
+  notes?: string
+}
+
+export interface CashBufferConfig {
+  buffer_type: 'months_of_opex' | 'fixed_amount' | 'percent_of_burn'
+  buffer_value: number
+  calculated_buffer_amount: number
+  label: string
+}
+
+export interface DataQualityReport {
+  data_quality_score: number
+  status: 'healthy' | 'warning' | 'critical'
+  has_authoritative_bank_balance: boolean
+  unclassified_transactions_count: number
+  unclassified_transactions_amount: number
+  invoices_without_due_date_count: number
+  duplicate_transactions_detected: number
+  stale_bank_feed_days?: number | null
+  diagnostic_messages: string[]
+}
+
 export interface CashFlowMetrics {
+  current_cash_position: number
+  cash_position_label: string
+  is_cash_position_estimated: boolean
+  opening_balance: number
+  total_cash_inflows: number
+  total_cash_outflows: number
+  net_cash_flow: number
+  projected_closing_cash: number
+
   current_cash_balance: number
   total_inflows_30d: number
   total_outflows_30d: number
@@ -979,12 +1090,23 @@ export interface CashFlowMetrics {
   runway_months?: number | null
   runway_days?: number | null
   is_runway_infinite: boolean
+  runway_display_text?: string
   safety_reserve_threshold: number
   days_to_safety_breach?: number | null
-  dso_days: number
-  dpo_days: number
+  dso_days?: number | null
+  dso_status?: string
+  dpo_days?: number | null
+  dpo_status?: string
+
+  actual_outflow_30d?: number
+  expected_outflow_30d?: number
+  scheduled_outflow_30d?: number
+  unclassified_flow_amount?: number
+
   pending_invoices_count: number
   pending_invoices_amount: number
+  scheduled_invoices_count?: number
+  scheduled_invoices_amount?: number
   overdue_invoices_count: number
   overdue_invoices_amount: number
 }
@@ -995,13 +1117,49 @@ export interface CashFlowAnalyticsResponse {
   currency: string
   as_of_date: string
   forecast_days: number
+  forecast_mode?: 'daily' | '13w'
+  scenario?: 'base' | 'conservative' | 'stress' | 'optimistic'
+  scenario_assumptions?: ScenarioAssumptions
   has_data?: boolean
   metrics: CashFlowMetrics
   forecast: CashFlowForecastPoint[]
+  weekly_forecast?: WeeklyCashFlowSummary[]
   ar_aging: CashFlowAgingBucket[]
+  ar_status_message?: string | null
   ap_aging: CashFlowAgingBucket[]
   category_breakdown: CashFlowCategoryBreakdown[]
   anomalies: CashFlowAnomaly[]
+  variance_analysis?: ForecastVariancePoint[]
+  accuracy_metrics?: CashFlowAccuracyMetrics
+  cash_buffer_config?: CashBufferConfig
+  data_quality?: DataQualityReport
+  generated_at?: string
+  forecast_version?: string
+}
+
+export interface CashFlowExplainRequest {
+  query: string
+  horizon_days?: number
+  scenario?: string
+}
+
+export interface CashFlowExplainResponse {
+  query: string
+  as_of_date: string
+  executive_summary: string
+  detailed_answer: string
+  facts: string[]
+  predictions: string[]
+  citations: Array<{
+    date?: string
+    reference?: string
+    description?: string
+    amount?: number
+    flow_type?: string
+    confidence?: string
+  }>
+  key_drivers: string[]
+  recommended_actions: string[]
 }
 
 export interface PartialMatchCandidate {
@@ -1109,4 +1267,165 @@ export interface SendRemainderNoticeRequest {
   invoice_id: number
   custom_message?: string | null
 }
+
+export interface InvoiceTaxBase {
+  subtotal: number
+  tax_amount: number
+  total: number
+  tax_type: string
+  tax_rate: number
+}
+
+export interface InvoiceTaxResponse extends InvoiceTaxBase {
+  id: number
+  invoice_id: number
+  created_at?: string | null
+  updated_at?: string | null
+}
+
+export interface ApplyTaxRequest {
+  subtotal: number
+  tax_amount?: number | null
+  total?: number | null
+  tax_type?: string
+  tax_rate?: number
+}
+
+export interface InvoiceTaxItem {
+  id: number
+  invoice_id: number
+  invoice_number: string
+  vendor_name: string
+  invoice_type: string
+  due_date: string
+  status: string
+  tax_applied: boolean
+  subtotal: number
+  tax_amount: number
+  total: number
+  tax_type: string
+  tax_rate: number
+  reconciliation_amount: number
+  ai_reconciliation_scheduled: boolean
+  payment_terms_days?: number | null
+  created_at?: string | null
+}
+
+export interface TaxSystemStats {
+  total_tax_amount: number
+  total_subtotal_amount: number
+  total_gross_amount: number
+  total_invoices_count: number
+  tax_applied_count: number
+  general_tax_count: number
+  payment_terms_tax_count: number
+  average_tax_rate: number
+  tax_type_breakdown: Record<string, number>
+}
+
+// ---------------------------------------------------------
+// Fraud Detection & AI Shield Types
+// ---------------------------------------------------------
+export interface FraudDetectionSignal {
+  signal_type: 'bank_account_hijack' | 'domain_email_spoofing' | 'ghost_vendor_shell' | 'volume_anomaly' | string
+  name: string
+  severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW'
+  triggered: boolean
+  description: string
+  evidence?: Record<string, any>
+}
+
+export interface FraudEvaluatedInvoice {
+  id?: number | null
+  invoice_number?: string | null
+  vendor_name: string
+  amount: number
+  invoice_date?: string | null
+  due_date?: string | null
+  sender_email?: string | null
+  sender_domain?: string | null
+  registered_domain?: string | null
+  bank_name?: string | null
+  bank_account_number?: string | null
+  registered_bank_account?: string | null
+  bank_routing_number?: string | null
+  registered_routing_number?: string | null
+  tax_id?: string | null
+  registered_tax_id?: string | null
+  physical_address?: string | null
+  status: 'clean' | 'quarantined' | 'flagged_spoofed_sender' | 'flagged_ghost_vendor' | 'flagged_anomaly' | 'resolved_clean' | 'dismissed' | string
+  risk_level: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | string
+  risk_score: number
+  is_clean: boolean
+  signals: FraudDetectionSignal[]
+  reason: string
+  recommendations: string[]
+  created_at?: string | null
+}
+
+export interface FraudDetectionSummary {
+  total_scanned: number
+  clean_count: number
+  quarantined_count: number
+  flagged_count: number
+  bank_impersonation_count: number
+  domain_spoofing_count: number
+  ghost_vendor_count: number
+  volume_anomaly_count: number
+  clean_amount: number
+  quarantined_amount: number
+}
+
+export interface FraudCheckBatchResponse {
+  success: boolean
+  filename?: string | null
+  message: string
+  summary: FraudDetectionSummary
+  invoices: FraudEvaluatedInvoice[]
+}
+
+export interface Vendor {
+  id: number
+  name: string
+  normalized_name: string
+  official_domain?: string | null
+  official_email?: string | null
+  bank_name?: string | null
+  bank_account_number?: string | null
+  bank_routing_number?: string | null
+  bank_iban?: string | null
+  bank_swift?: string | null
+  tax_id?: string | null
+  physical_address?: string | null
+  is_po_box: boolean
+  historical_avg_amount: number
+  historical_invoice_count: number
+  is_trusted: boolean
+  user_id?: number | null
+  company_id?: number | null
+  created_at?: string | null
+  updated_at?: string | null
+}
+
+export interface VendorCreate {
+  name: string
+  official_domain?: string
+  official_email?: string
+  bank_name?: string
+  bank_account_number?: string
+  bank_routing_number?: string
+  tax_id?: string
+  physical_address?: string
+  is_po_box?: boolean
+  historical_avg_amount?: number
+  historical_invoice_count?: number
+  is_trusted?: boolean
+}
+
+export interface ImportCleanInvoicesResponse {
+  success: boolean
+  imported_count: number
+  message: string
+}
+
 

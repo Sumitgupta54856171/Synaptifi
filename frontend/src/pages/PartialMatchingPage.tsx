@@ -284,7 +284,7 @@ export function PartialMatchingPage() {
   }, [activeInvoices, searchQuery])
 
   return (
-    <div className="space-y-8 animate-fade-in pb-16">
+    <div className="workspace-page space-y-8 animate-fade-in pb-16">
       {/* Top Banner Notification */}
       {notification && (
         <div

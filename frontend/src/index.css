@@ -128,3 +128,38 @@
     @apply font-sans;
     }
 }
+
+/* Shared financial workspace polish for core operating screens. */
+@layer components {
+  .workspace-page {
+    --workspace-radius: 1rem;
+    animation: workspace-enter 240ms ease-out both;
+  }
+  .workspace-page [data-slot="card"] {
+    border-color: color-mix(in oklab, var(--border) 82%, transparent);
+    box-shadow: 0 1px 2px color-mix(in oklab, var(--foreground) 4%, transparent), 0 8px 24px -20px color-mix(in oklab, var(--foreground) 20%, transparent);
+    transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+  }
+  .workspace-page [data-slot="card"]:hover {
+    border-color: color-mix(in oklab, var(--border) 55%, var(--primary) 45%);
+    box-shadow: 0 8px 28px -22px color-mix(in oklab, var(--foreground) 30%, transparent);
+  }
+  .workspace-page [data-slot="table-row"] { transition: background-color 140ms ease; }
+  .workspace-page [data-slot="table-row"]:hover { background-color: color-mix(in oklab, var(--muted) 72%, transparent); }
+  .workspace-page :is(button, a, input, select, textarea):focus-visible {
+    outline: 2px solid var(--ring); outline-offset: 2px;
+  }
+}
+@keyframes workspace-enter { from { opacity: .72; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+@media (prefers-reduced-motion: reduce) { .workspace-page { animation: none; } .workspace-page *, .workspace-page *::before, .workspace-page *::after { transition-duration: 0.01ms !important; } }
+
+
+/* Support workspace: keep legacy support surfaces readable in both themes. */
+@layer components {
+  .support-page .bg-white { background-color: var(--card); }
+  .support-page .bg-slate-50, .support-page .bg-slate-50\/40, .support-page .bg-slate-50\/80 { background-color: var(--muted); }
+  .support-page .text-slate-900, .support-page .text-slate-800 { color: var(--foreground); }
+  .support-page .text-slate-700, .support-page .text-slate-600, .support-page .text-slate-500 { color: var(--muted-foreground); }
+  .support-page .border-slate-200, .support-page .border-slate-100 { border-color: var(--border); }
+  .support-page :is(button, a, input, textarea, select):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+}
