@@ -8,6 +8,8 @@ import {
 } from 'lucide-react'
 import { fetchCompanies, createCompany } from '../services/api'
 import type { Company } from '../types'
+import { store } from '../store'
+import { setActiveCompany as reduxSetActiveCompany, setCompanies as reduxSetCompanies } from '../store/slices/companySlice'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -48,6 +50,7 @@ export function CompanySwitcher({ collapsed = false, onCompanyChange }: CompanyS
       const res = await fetchCompanies()
       setCompanies(res.items || [])
       setMaxCompanies(res.max_companies || 10)
+      store.dispatch(reduxSetCompanies({ items: res.items || [], maxCompanies: res.max_companies || 10 }))
 
       const storedId = localStorage.getItem('synaptifi_active_company_id')
       let selected = res.items.find((c) => String(c.id) === storedId)
@@ -57,6 +60,7 @@ export function CompanySwitcher({ collapsed = false, onCompanyChange }: CompanyS
 
       if (selected) {
         setActiveCompany(selected)
+        store.dispatch(reduxSetActiveCompany(selected))
         localStorage.setItem('synaptifi_active_company_id', String(selected.id))
         onCompanyChange?.(selected)
       }
@@ -73,6 +77,7 @@ export function CompanySwitcher({ collapsed = false, onCompanyChange }: CompanyS
 
   const handleSelectCompany = (company: Company) => {
     setActiveCompany(company)
+    store.dispatch(reduxSetActiveCompany(company))
     localStorage.setItem('synaptifi_active_company_id', String(company.id))
     setDropdownOpen(false)
     toast.success(`Switched active context to ${company.name}`)

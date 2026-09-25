@@ -8,6 +8,12 @@ import {
   registerApi,
   setAuthTokenGetter,
 } from '../services/api'
+import { store } from '../store'
+import {
+  setCredentials as reduxSetCredentials,
+  setUser as reduxSetUser,
+  logout as reduxLogout,
+} from '../store/slices/authSlice'
 
 interface AuthContextType {
   user: AuthUser | null
@@ -96,12 +102,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setUser(profile)
         setToken(activeToken)
         localStorage.setItem(USER_KEY, JSON.stringify(profile))
+        store.dispatch(reduxSetCredentials({ user: profile, token: activeToken }))
       } catch {
         // If stored token expired or invalid, reset
         localStorage.removeItem(TOKEN_KEY)
         localStorage.removeItem(USER_KEY)
         setToken(null)
         setUser(null)
+        store.dispatch(reduxLogout())
       } finally {
         setIsLoading(false)
       }
@@ -115,6 +123,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(res.user)
     localStorage.setItem(TOKEN_KEY, res.access_token)
     localStorage.setItem(USER_KEY, JSON.stringify(res.user))
+    store.dispatch(reduxSetCredentials({ user: res.user, token: res.access_token }))
   }
 
   const login = async (payload: LoginPayload) => {
@@ -156,6 +165,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.removeItem(LEGACY_USER_KEY)
     setToken(null)
     setUser(null)
+    store.dispatch(reduxLogout())
   }
 
   const refreshUser = async () => {
@@ -163,6 +173,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const profile = await fetchCurrentUser()
       setUser(profile)
       localStorage.setItem(USER_KEY, JSON.stringify(profile))
+      store.dispatch(reduxSetUser(profile))
     } catch {
       logout()
     }
