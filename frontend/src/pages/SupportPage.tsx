@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { toast } from 'sonner'
 import type { SupportTicketItem, SupportChatResponse } from '../types'
 import {
@@ -18,6 +18,11 @@ import {
 
 export function SupportPage() {
   const [activeTab, setActiveTab] = useState<'chat' | 'ticket' | 'history'>('chat')
+
+  // Ensure window always starts at the top on mount
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' })
+  }, [])
 
   // Chat State
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([

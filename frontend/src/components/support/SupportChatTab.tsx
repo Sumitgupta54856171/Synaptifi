@@ -41,10 +41,24 @@ export const SupportChatTab: React.FC<SupportChatTabProps> = ({
   chatLoading,
   onSwitchToTicket,
 }) => {
-  const chatBottomRef = useRef<HTMLDivElement>(null)
+  const chatMessagesContainerRef = useRef<HTMLDivElement>(null)
+  const isFirstRender = useRef(true)
 
   useEffect(() => {
-    chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+    if (!chatMessagesContainerRef.current) return
+
+    if (isFirstRender.current) {
+      isFirstRender.current = false
+      // Keep scroll constrained strictly inside the inner chat container, never moving the window
+      chatMessagesContainerRef.current.scrollTop = chatMessagesContainerRef.current.scrollHeight
+      return
+    }
+
+    // Smooth scroll the internal message container only
+    chatMessagesContainerRef.current.scrollTo({
+      top: chatMessagesContainerRef.current.scrollHeight,
+      behavior: 'smooth',
+    })
   }, [chatMessages])
 
   return (
@@ -83,7 +97,10 @@ export const SupportChatTab: React.FC<SupportChatTabProps> = ({
         </div>
 
         {/* Message Thread */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-50/40">
+        <div
+          ref={chatMessagesContainerRef}
+          className="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-50/40"
+        >
           {chatMessages.map((msg) => (
             <div
               key={msg.id}
@@ -172,7 +189,6 @@ export const SupportChatTab: React.FC<SupportChatTabProps> = ({
               </div>
             </div>
           )}
-          <div ref={chatBottomRef} />
         </div>
 
         {/* Chat Input */}
