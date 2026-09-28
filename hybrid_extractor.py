@@ -16,6 +16,7 @@ Architectural Workflow:
 import asyncio
 import base64
 from datetime import date, datetime
+import json
 import logging
 import os
 import re
@@ -28,8 +29,8 @@ except ImportError:
     import fitz
 
 from dotenv import load_dotenv
-from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_openai import ChatOpenAI
+from google import genai
+from google.genai import types
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -223,51 +224,9 @@ def fallback_regex_extractor(text: str, page_num: int, filename: str) -> Extract
 
 
 # ---------------------------------------------------------------------------
-# 3. Fireworks AI (Qwen 2.5) Client Setup with Fallbacks
+# 3. Centralized Google GenAI (Gemini 2.5 Flash Lite) Client Setup
 # ---------------------------------------------------------------------------
-_RESOLVED_TEXT_MODEL: Optional[str] = None
-_RESOLVED_VISION_MODEL: Optional[str] = None
-
-
-def _get_api_key() -> str:
-    fw_key = os.getenv("FIREWORKS_API_KEY", "")
-    if not fw_key and os.getenv("OPENAI_API_KEY", "").startswith("fw_"):
-        fw_key = os.getenv("OPENAI_API_KEY", "")
-    return fw_key.strip()
-
-
-def get_text_llm() -> ChatOpenAI:
-    """Configures Qwen 2.5 Text model via Fireworks AI."""
-    api_key = _get_api_key()
-    model = os.getenv(
-        "FIREWORKS_TEXT_MODEL",
-        os.getenv("FIREWORKS_MODEL", "accounts/fireworks/models/qwen2p5-72b-instruct"),
-    ).strip()
-    return ChatOpenAI(
-        api_key=api_key,
-        base_url="https://api.fireworks.ai/inference/v1",
-        model=model,
-        temperature=0.0,
-        timeout=20,
-        max_retries=2,
-    )
-
-
-def get_vision_llm() -> ChatOpenAI:
-    """Configures Qwen 2.5 Vision model via Fireworks AI."""
-    api_key = _get_api_key()
-    model = os.getenv(
-        "FIREWORKS_VISION_MODEL",
-        "accounts/fireworks/models/qwen2p5-vl-72b-instruct",
-    ).strip()
-    return ChatOpenAI(
-        api_key=api_key,
-        base_url="https://api.fireworks.ai/inference/v1",
-        model=model,
-        temperature=0.0,
-        timeout=25,
-        max_retries=2,
-    )
+from gemini_client import get_gemini_client
 
 
 # Internal schema used for structured LLM parsing
@@ -292,52 +251,75 @@ async def process_text_page(
     filename: str,
     semaphore: asyncio.Semaphore,
 ) -> ExtractedInvoiceItem:
-    """Processes digital PDF page text using the fast Qwen 2.5 Text model."""
+    """Processes digital PDF page text using Gemini 2.5 Flash Lite via Google GenAI SDK."""
     async with semaphore:
-        llm = get_text_llm()
-        structured_llm = llm.with_structured_output(_LLMInvoiceOutput)
+        client = get_gemini_client()
+        if not client:
+            return fallback_regex_extractor(text, page_num, filename)
 
-        system_msg = SystemMessage(
-            content=(
-                "You are an enterprise CFO auditor for AutoCFO.\n"
-                "Extract: vendor_name, total amount (numeric float), exact invoice_date (YYYY-MM-DD), "
-                "invoice_number, currency, customer_name, description, service_period, and po_number.\n"
-                "CRITICAL DATE RULE: Preserve the invoice date EXACTLY as printed in the document. "
-                "DO NOT add 30 days, DO NOT calculate Net 30, and DO NOT convert September to October! "
-                "If the text says '13 Sep 2026', invoice_date MUST be '2026-09-13'. Always return valid JSON."
-            )
+        model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite").strip()
+        system_instruction = (
+            "You are an enterprise CFO auditor for SynaptiFi.\n"
+            "Extract: vendor_name, total amount (numeric float), exact invoice_date (YYYY-MM-DD), "
+            "invoice_number, currency, customer_name, description, service_period, and po_number.\n"
+            "CRITICAL DATE RULE: Preserve the invoice date EXACTLY as printed in the document. "
+            "DO NOT add 30 days, DO NOT calculate Net 30, and DO NOT convert September to October! "
+            "If the text says '13 Sep 2026', invoice_date MUST be '2026-09-13'. Always return valid JSON."
         )
-        human_msg = HumanMessage(
-            content=f"Document Page {page_num} Text:\n\n{text}"
-        )
+
+        prompt = f"Document Page {page_num} Text:\n\n{text}"
 
         try:
-            parsed: _LLMInvoiceOutput = await structured_llm.ainvoke([system_msg, human_msg])
-            clean_date = normalize_date_str(parsed.invoice_date)
-            return ExtractedInvoiceItem(
-                page_number=page_num,
-                vendor_name=parsed.vendor_name.strip() if parsed.vendor_name else "Unknown Vendor",
-                amount=round(float(parsed.amount), 2),
-                due_date=clean_date,
-                invoice_date=clean_date,
-                invoice_number=parsed.invoice_number,
-                currency=parsed.currency or "USD",
-                customer_name=parsed.customer_name,
-                description=parsed.description,
-                service_period=parsed.service_period,
-                po_number=parsed.po_number,
-                routing_method="text",
-                confidence_score=0.98,
+            config = types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=_LLMInvoiceOutput,
+                temperature=0.0,
+                system_instruction=system_instruction,
+                automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
             )
+            resp = await client.aio.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=config,
+            )
+            parsed: Optional[_LLMInvoiceOutput] = None
+            if hasattr(resp, "parsed") and isinstance(resp.parsed, _LLMInvoiceOutput):
+                parsed = resp.parsed
+            elif resp.text:
+                raw_text = resp.text.strip()
+                if "```json" in raw_text:
+                    raw_text = raw_text.split("```json", 1)[1].split("```", 1)[0].strip()
+                elif "```" in raw_text:
+                    raw_text = raw_text.split("```", 1)[1].split("```", 1)[0].strip()
+                data = json.loads(raw_text)
+                parsed = _LLMInvoiceOutput(**data)
+
+            if parsed:
+                clean_date = normalize_date_str(parsed.invoice_date)
+                return ExtractedInvoiceItem(
+                    page_number=page_num,
+                    vendor_name=parsed.vendor_name.strip() if parsed.vendor_name else "Unknown Vendor",
+                    amount=round(float(parsed.amount), 2),
+                    due_date=clean_date,
+                    invoice_date=clean_date,
+                    invoice_number=parsed.invoice_number,
+                    currency=parsed.currency or "USD",
+                    customer_name=parsed.customer_name,
+                    description=parsed.description,
+                    service_period=parsed.service_period,
+                    po_number=parsed.po_number,
+                    routing_method="text",
+                    confidence_score=0.98,
+                )
         except Exception as err:
             logger.warning(
-                "Text LLM failed for page %d (%s). Falling back to regex heuristic: %s",
+                "Gemini Text extraction failed for page %d (%s). Falling back to regex heuristic: %s",
                 page_num,
                 filename,
                 err,
             )
-            # Seamless fallback to ensure batch never fails
-            return fallback_regex_extractor(text, page_num, filename)
+        # Seamless fallback to ensure batch never fails
+        return fallback_regex_extractor(text, page_num, filename)
 
 
 async def process_vision_page(
@@ -346,63 +328,50 @@ async def process_vision_page(
     filename: str,
     semaphore: asyncio.Semaphore,
 ) -> ExtractedInvoiceItem:
-    """Processes scanned PDF page image using the Qwen 2.5 Vision model."""
+    """Processes scanned PDF page image using Gemini 2.5 Flash Lite Vision via Google GenAI SDK."""
     async with semaphore:
-        vision_llm = get_vision_llm()
-        structured_vision = vision_llm.with_structured_output(_LLMInvoiceOutput)
+        client = get_gemini_client()
+        if not client:
+            return fallback_regex_extractor("", page_num, filename)
 
-        image_url = f"data:image/png;base64,{b64_img}"
-        vision_msg = HumanMessage(
-            content=[
-                {
-                    "type": "text",
-                    "text": (
-                        f"Extract vendor_name, total amount due, and exact printed invoice_date (YYYY-MM-DD) "
-                        f"from this scanned invoice image (Page {page_num}). "
-                        f"CRITICAL: Preserve the printed invoice date exactly (e.g. September remains 09, never shift to October!)."
-                    ),
-                },
-                {
-                    "type": "image_url",
-                    "image_url": {"url": image_url},
-                },
-            ]
+        model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite").strip()
+        system_instruction = (
+            "You are an enterprise CFO auditor for SynaptiFi.\n"
+            "Extract: vendor_name, total amount due, and exact printed invoice_date (YYYY-MM-DD) "
+            "from this scanned invoice image (Page " + str(page_num) + ").\n"
+            "CRITICAL: Preserve the printed invoice date exactly (e.g. September remains 09, never shift to October!)."
         )
+        prompt = f"Extract all invoice fields from Page {page_num} image."
 
         try:
-            parsed: _LLMInvoiceOutput = await structured_vision.ainvoke([vision_msg])
-            clean_date = normalize_date_str(parsed.invoice_date)
-            return ExtractedInvoiceItem(
-                page_number=page_num,
-                vendor_name=parsed.vendor_name.strip() if parsed.vendor_name else "Scanned Vendor",
-                amount=round(float(parsed.amount), 2),
-                due_date=clean_date,
-                invoice_date=clean_date,
-                invoice_number=parsed.invoice_number,
-                currency=parsed.currency or "USD",
-                customer_name=parsed.customer_name,
-                description=parsed.description,
-                service_period=parsed.service_period,
-                po_number=parsed.po_number,
-                routing_method="vision",
-                confidence_score=0.95,
+            img_bytes = base64.b64decode(b64_img)
+            part = types.Part.from_bytes(data=img_bytes, mime_type="image/png")
+
+            config = types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=_LLMInvoiceOutput,
+                temperature=0.0,
+                system_instruction=system_instruction,
+                automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
             )
-        except Exception as err:
-            logger.warning(
-                "Vision LLM primary failed for page %d (%s): %s. Attempting fallback vision model.",
-                page_num,
-                filename,
-                err,
+            resp = await client.aio.models.generate_content(
+                model=model_name,
+                contents=[prompt, part],
+                config=config,
             )
-            try:
-                fb_vision = ChatOpenAI(
-                    api_key=_get_api_key(),
-                    base_url="https://api.fireworks.ai/inference/v1",
-                    model="accounts/fireworks/models/deepseek-v4-flash-vision-exp",
-                    temperature=0.0,
-                    timeout=25,
-                ).with_structured_output(_LLMInvoiceOutput)
-                parsed: _LLMInvoiceOutput = await fb_vision.ainvoke([vision_msg])
+            parsed: Optional[_LLMInvoiceOutput] = None
+            if hasattr(resp, "parsed") and isinstance(resp.parsed, _LLMInvoiceOutput):
+                parsed = resp.parsed
+            elif resp.text:
+                raw_text = resp.text.strip()
+                if "```json" in raw_text:
+                    raw_text = raw_text.split("```json", 1)[1].split("```", 1)[0].strip()
+                elif "```" in raw_text:
+                    raw_text = raw_text.split("```", 1)[1].split("```", 1)[0].strip()
+                data = json.loads(raw_text)
+                parsed = _LLMInvoiceOutput(**data)
+
+            if parsed:
                 clean_date = normalize_date_str(parsed.invoice_date)
                 return ExtractedInvoiceItem(
                     page_number=page_num,
@@ -417,19 +386,17 @@ async def process_vision_page(
                     service_period=parsed.service_period,
                     po_number=parsed.po_number,
                     routing_method="vision",
-                    confidence_score=0.92,
+                    confidence_score=0.95,
                 )
-            except Exception as fb_err:
-                logger.error("Vision fallback also failed for page %d: %s", page_num, fb_err)
-                return ExtractedInvoiceItem(
-                    page_number=page_num,
-                    vendor_name=f"Scanned Document (Page {page_num})",
-                    amount=0.0,
-                    due_date=date.today().isoformat(),
-                    invoice_number=None,
-                    routing_method="vision-fallback",
-                    confidence_score=0.5,
-                )
+        except Exception as err:
+            logger.warning(
+                "Gemini Vision extraction failed for page %d (%s): %s. Falling back to heuristic.",
+                page_num,
+                filename,
+                err,
+            )
+
+        return fallback_regex_extractor("", page_num, filename)
 
 
 # ---------------------------------------------------------------------------

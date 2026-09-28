@@ -1,7 +1,10 @@
 """Autonomous LangGraph ReAct AI Agent for SynaptiFi Invoice Reconciliation.
 
 Architecture:
-- Pattern: ReAct (Reasoning + Acting) Agent using LangGraph & ChatOpenAI (Fireworks AI).
+- Pattern: ReAct (Reasoning + Acting) Agent using LangGraph & ChatOpenAI.
+- Provider: AWS Bedrock SDK / Bedrock Mantle.
+- Model: openai.gpt-6-luna (OpenAI on Amazon Bedrock).
+- Credentials: AWS_KEY from .env.
 - Tools:
   1. `get_pending_invoices`: Queries PostgreSQL for all invoices with status='pending'.
   2. `search_ledger`: Searches unmatched BankLedger transactions by vendor keyword and approximate amount.
@@ -44,15 +47,69 @@ _current_max_fee_amount: contextvars.ContextVar[Optional[float]] = contextvars.C
 
 
 # ---------------------------------------------------------------------------
-# 1. Fireworks AI LLM Configuration
 # ---------------------------------------------------------------------------
-def get_react_llm() -> Optional[ChatOpenAI]:
-    """Initialize ChatOpenAI configured with Fireworks AI endpoint."""
-    api_key = os.getenv("FIREWORKS_API_KEY")
-    if not api_key or api_key.strip() in ("", "your_fireworks_api_key_here"):
-        logger.warning("FIREWORKS_API_KEY not configured. Falling back to rule-based reconciliation.")
+# 1. Multi-Provider LLM Configuration (AWS Bedrock -> Vercel AI SDK -> Fireworks)
+# ---------------------------------------------------------------------------
+def get_bedrock_client():
+    """Initializes and returns the boto3 bedrock-runtime client using AWS Bedrock SDK."""
+    try:
+        import boto3
+        region = os.getenv("AWS_REGION", "us-east-1").strip()
+        return boto3.client("bedrock-runtime", region_name=region)
+    except Exception as exc:
+        logger.warning("Could not initialize boto3 bedrock-runtime: %s", exc)
         return None
 
+
+def get_bedrock_llm() -> Optional[ChatOpenAI]:
+    """Initialize ChatOpenAI targeting AWS Bedrock (model: openai.gpt-6-luna).
+
+    Uses AWS_KEY from .env targeting the AWS Bedrock OpenAI-compatible endpoint.
+    """
+    aws_key = os.getenv("AWS_KEY")
+    if not aws_key or not aws_key.strip():
+        return None
+    region = os.getenv("AWS_REGION", "us-east-1").strip()
+    model_name = os.getenv("AWS_BEDROCK_MODEL", "openai.gpt-6-luna").strip()
+    base_url = os.getenv(
+        "AWS_BEDROCK_BASE_URL",
+        f"https://bedrock-mantle.{region}.api.aws/v1"
+    ).strip()
+    return ChatOpenAI(
+        api_key=aws_key.strip(),
+        base_url=base_url,
+        model=model_name,
+        temperature=0.0,
+        timeout=60,
+        max_retries=1,
+    )
+
+
+def get_vercel_llm() -> Optional[ChatOpenAI]:
+    """Initialize ChatOpenAI configured with Vercel AI SDK Gateway (model: openai/gpt-6-luna).
+
+    Uses VERCEL_KEY from .env targeting https://ai-gateway.vercel.sh/v1.
+    """
+    vercel_key = os.getenv("VERCEL_KEY")
+    if not vercel_key or not vercel_key.strip():
+        return None
+    model_name = os.getenv("VERCEL_MODEL", "openai/gpt-6-luna").strip()
+    base_url = os.getenv("VERCEL_BASE_URL", "https://ai-gateway.vercel.sh/v1").strip()
+    return ChatOpenAI(
+        api_key=vercel_key.strip(),
+        base_url=base_url,
+        model=model_name,
+        temperature=0.0,
+        timeout=60,
+        max_retries=1,
+    )
+
+
+def get_fireworks_llm() -> Optional[ChatOpenAI]:
+    """Initialize ChatOpenAI configured with Fireworks AI endpoint (model: minimax-m3)."""
+    api_key = os.getenv("FIREWORKS_API_KEY")
+    if not api_key or api_key.strip() in ("", "your_fireworks_api_key_here"):
+        return None
     model_name = os.getenv("FIREWORKS_MODEL", "accounts/fireworks/models/minimax-m3").strip()
     return ChatOpenAI(
         api_key=api_key.strip(),
@@ -60,7 +117,18 @@ def get_react_llm() -> Optional[ChatOpenAI]:
         model=model_name,
         temperature=0.0,
         timeout=60,
+        max_retries=1,
     )
+
+
+def get_react_llm() -> Optional[ChatOpenAI]:
+    """Returns the primary active LLM following the priority chain:
+    1. AWS Bedrock (openai.gpt-6-luna)
+    2. Vercel AI SDK Gateway (openai/gpt-6-luna)
+    3. Fireworks AI (minimax-m3)
+    """
+    return get_bedrock_llm() or get_vercel_llm() or get_fireworks_llm()
+
 
 
 # ---------------------------------------------------------------------------
@@ -242,24 +310,30 @@ Subject: Payment Discrepancy Notice - Invoice {inv_tag} [{vendor_name}]
 7. Conclude with a professional sign-off from 'SynaptiFi Autonomous Finance Team'.
 """
 
-    llm = get_react_llm()
-    if llm is not None:
-        try:
-            from langchain_core.messages import HumanMessage, SystemMessage
-            response = await llm.ainvoke([
-                SystemMessage(
-                    content=(
-                        "You are an enterprise CFO communications assistant specializing in vendor reconciliation emails. "
-                        "Always write in clean business plain text. NEVER use markdown asterisks (no **bold** or *italics*)."
-                    )
-                ),
-                HumanMessage(content=prompt),
-            ])
-            email_text = clean_email_content(str(response.content))
-            if email_text:
-                return email_text
-        except Exception as err:
-            logger.warning("LLM email drafting encountered error: %s. Using structured template.", err)
+    llm_candidates = [
+        ("AWS Bedrock", get_bedrock_llm),
+        ("Vercel AI SDK", get_vercel_llm),
+        ("Fireworks AI", get_fireworks_llm),
+    ]
+    for provider_name, get_fn in llm_candidates:
+        candidate_llm = get_fn()
+        if candidate_llm is not None:
+            try:
+                from langchain_core.messages import HumanMessage, SystemMessage
+                response = await candidate_llm.ainvoke([
+                    SystemMessage(
+                        content=(
+                            "You are an enterprise CFO communications assistant specializing in vendor reconciliation emails. "
+                            "Always write in clean business plain text. NEVER use markdown asterisks (no **bold** or *italics*)."
+                        )
+                    ),
+                    HumanMessage(content=prompt),
+                ])
+                email_text = clean_email_content(str(response.content))
+                if email_text:
+                    return email_text
+            except Exception as err:
+                logger.warning("LLM email drafting via %s failed: %s. Trying next provider.", provider_name, err)
 
     # Deterministic high-quality fallback template without markdown asterisks
     return f"""Subject: Payment Discrepancy Notice - Invoice {inv_tag} [{vendor_name}]
@@ -505,9 +579,11 @@ def build_react_agent(
     special_instructions: Optional[str] = None,
     expected_fee_pct: Optional[float] = None,
     max_fee_amount: Optional[float] = None,
+    llm: Optional[ChatOpenAI] = None,
 ):
     """Build compiled LangGraph ReAct agent bound to tools and dynamic 5-layer prompt."""
-    llm = get_react_llm()
+    if llm is None:
+        llm = get_react_llm()
     if llm is None:
         return None
     tools = [get_pending_invoices, search_ledger, update_status]
@@ -831,31 +907,73 @@ async def run_autonomous_agent(
     pending_ids = [p["id"] for p in pending_invoices]
     logger.info("🤖 Identified %d pending invoice(s) to reconcile: %s", total_pending, pending_ids)
 
-    # 2. Execute via ReAct Agent if LLM configured, else fallback
-    agent = build_react_agent(
-        special_instructions=special_instructions,
-        expected_fee_pct=expected_fee_pct,
-        max_fee_amount=max_fee_amount,
-    )
-    if agent is not None:
+    # 2. Multi-tier LLM Agent execution with automatic failover:
+    # Tier 1: AWS Bedrock (openai.gpt-6-luna)
+    # Tier 2: Vercel AI SDK Gateway (openai/gpt-6-luna)
+    # Tier 3: Fireworks AI & LangChain (minimax-m3)
+    # Tier 4: Deterministic 5-Layer Shortfall Protocol Engine
+    prompt_msg = f"Reconcile all {total_pending} pending invoices autonomously now using your tools according to the 5-layer shortfall protocol and anti-duplicate rules."
+    if special_instructions:
+        prompt_msg += f" Special user instructions: {special_instructions}"
+
+    reconciliation_succeeded = False
+
+    # Tier 1: AWS Bedrock (openai.gpt-6-luna)
+    bedrock_llm = get_bedrock_llm()
+    if bedrock_llm is not None:
         try:
-            logger.info("🤖 Invoking LangGraph ReAct Agent with Fireworks AI LLM...")
-            prompt_msg = f"Reconcile all {total_pending} pending invoices autonomously now using your tools according to the 5-layer shortfall protocol and anti-duplicate rules."
-            if special_instructions:
-                prompt_msg += f" Special user instructions: {special_instructions}"
-            await agent.ainvoke({"messages": [("user", prompt_msg)]})
-            logger.info("🤖 LangGraph ReAct Agent completed execution.")
-        except Exception as e:
-            logger.error("🤖 ReAct agent invocation encountered error: %s. Engaging fallback.", e, exc_info=True)
-            return await _fallback_reconciliation(
-                pending_invoices,
-                user_id=user_id,
+            logger.info("🤖 [Tier 1] Invoking LangGraph ReAct Agent with AWS Bedrock (openai.gpt-6-luna)...")
+            agent_bedrock = build_react_agent(
                 special_instructions=special_instructions,
                 expected_fee_pct=expected_fee_pct,
                 max_fee_amount=max_fee_amount,
+                llm=bedrock_llm,
             )
-    else:
-        logger.info("🤖 Fireworks LLM not active; executing 5-layer fuzzy reconciliation engine.")
+            await agent_bedrock.ainvoke({"messages": [("user", prompt_msg)]})
+            logger.info("🤖 LangGraph ReAct Agent with AWS Bedrock completed execution.")
+            reconciliation_succeeded = True
+        except Exception as e:
+            logger.warning("⚠️ AWS Bedrock reconciliation failed: %s. Failing over to Vercel AI SDK (openai/gpt-6-luna)...", e)
+
+    # Tier 2: Vercel AI SDK Gateway (openai/gpt-6-luna)
+    if not reconciliation_succeeded:
+        vercel_llm = get_vercel_llm()
+        if vercel_llm is not None:
+            try:
+                logger.info("🤖 [Tier 2] Invoking LangGraph ReAct Agent with Vercel AI SDK (openai/gpt-6-luna)...")
+                agent_vercel = build_react_agent(
+                    special_instructions=special_instructions,
+                    expected_fee_pct=expected_fee_pct,
+                    max_fee_amount=max_fee_amount,
+                    llm=vercel_llm,
+                )
+                await agent_vercel.ainvoke({"messages": [("user", prompt_msg)]})
+                logger.info("🤖 LangGraph ReAct Agent with Vercel AI SDK completed execution.")
+                reconciliation_succeeded = True
+            except Exception as e:
+                logger.warning("⚠️ Vercel AI SDK reconciliation failed: %s. Failing over to Fireworks AI & LangChain...", e)
+
+    # Tier 3: Fireworks AI & LangChain
+    if not reconciliation_succeeded:
+        fireworks_llm = get_fireworks_llm()
+        if fireworks_llm is not None:
+            try:
+                logger.info("🤖 [Tier 3] Invoking LangGraph ReAct Agent with Fireworks AI & LangChain...")
+                agent_fireworks = build_react_agent(
+                    special_instructions=special_instructions,
+                    expected_fee_pct=expected_fee_pct,
+                    max_fee_amount=max_fee_amount,
+                    llm=fireworks_llm,
+                )
+                await agent_fireworks.ainvoke({"messages": [("user", prompt_msg)]})
+                logger.info("🤖 LangGraph ReAct Agent with Fireworks AI completed execution.")
+                reconciliation_succeeded = True
+            except Exception as e:
+                logger.warning("⚠️ Fireworks AI reconciliation failed: %s. Engaging deterministic rule engine...", e)
+
+    # Tier 4: Fallback to Deterministic 5-Layer Shortfall Engine
+    if not reconciliation_succeeded:
+        logger.info("🤖 All AI LLMs unavailable or failed; executing 5-layer deterministic fuzzy reconciliation engine.")
         return await _fallback_reconciliation(
             pending_invoices,
             user_id=user_id,
