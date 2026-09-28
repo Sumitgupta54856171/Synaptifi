@@ -145,7 +145,6 @@ function AuthenticatedLayout() {
                 </OrgAdminRoute>
               }
             />
-            <Route path="/docs" element={<DocsPage />} />
             <Route path="/support" element={<SupportPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
@@ -167,16 +166,22 @@ function AppContent() {
     )
   }
 
-  if (!isAuthenticated) {
-    return (
-      <Routes>
-        <Route path="/member-login" element={<AuthPage />} />
-        <Route path="*" element={<AuthPage />} />
-      </Routes>
-    )
-  }
+  return (
+    <Routes>
+      {/* Public Standalone Documentation: accessible to anyone without login, completely separate from internal sidebar */}
+      <Route path="/docs" element={<DocsPage />} />
+      <Route path="/docs/*" element={<DocsPage />} />
 
-  return <AuthenticatedLayout />
+      {!isAuthenticated ? (
+        <>
+          <Route path="/member-login" element={<AuthPage />} />
+          <Route path="*" element={<AuthPage />} />
+        </>
+      ) : (
+        <Route path="/*" element={<AuthenticatedLayout />} />
+      )}
+    </Routes>
+  )
 }
 
 export default function App() {

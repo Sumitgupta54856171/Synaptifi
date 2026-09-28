@@ -1,7 +1,7 @@
-"""AI Bank Statement & Transaction Extractor for AutoCFO.
+"""AI Bank Statement & Transaction Extractor for SynaptiFi.
 
 Supports Multi-Page PDF Bank Statements, Images (PNG, JPG, JPEG), and CSV Exports.
-Uses PyMuPDF (`fitz` / `pymupdf`) for document parsing and LangChain/Fireworks AI
+Uses PyMuPDF (`fitz` / `pymupdf`) for document parsing and Google GenAI SDK (`gemini-2.5-flash-lite`)
 for structured extraction of incoming deposits, wire transfers, and ACH credits.
 
 Persists each extracted transaction to PostgreSQL (`bank_ledger` table) with is_matched=False.
@@ -31,7 +31,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from database import DATABASE_URL
-from file_extractor import get_extractor_llm, clean_amount_value, _detect_csv_delimiter, is_date_pattern
+from gemini_client import get_gemini_client
+from file_extractor import clean_amount_value, _detect_csv_delimiter, is_date_pattern
 from models import BankLedger
 
 logger = logging.getLogger("autocfo.bank_extractor")
@@ -165,12 +166,13 @@ def _discover_bank_csv_schema(
                     desc_col = c
 
     # Attempt AI refinement if available
-    llm = get_extractor_llm()
-    if llm and sample_rows:
+    client = get_gemini_client()
+    if client and sample_rows:
         try:
-            from langchain_core.messages import HumanMessage, SystemMessage
+            from google.genai import types
+            model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite").strip()
             prompt = (
-                "You are an AI Bank Data Auditor. Map the custom CSV columns to the Bank Ledger Schema.\n"
+                "You are an AI Bank Data Auditor for SynaptiFi. Map the custom CSV columns to the Bank Ledger Schema.\n"
                 "BACKEND TARGET SCHEMA:\n"
                 "- amount_col_idx: Column index with deposit/credit/transaction amount (float > 0)\n"
                 "- date_col_idx: Column index with transaction date\n"
@@ -182,11 +184,22 @@ def _discover_bank_csv_schema(
                 prompt += f"Row {i}: {r}\n"
             prompt += '\nRespond ONLY with JSON: {"amount_col_idx": <int>, "date_col_idx": <int>, "desc_col_idx": <int>, "data_start_row_idx": <0 or 1>}'
 
-            resp = llm.invoke([
-                SystemMessage(content="You are an enterprise schema mapping assistant. Output only JSON."),
-                HumanMessage(content=prompt),
-            ])
-            c_text = resp.content.strip()
+            config = types.GenerateContentConfig(
+                response_mime_type="application/json",
+                temperature=0.0,
+                system_instruction="You are an enterprise schema mapping assistant. Output strictly valid JSON.",
+                automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+            )
+            resp = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=config,
+            )
+            c_text = (resp.text or "").strip()
+            if "```json" in c_text:
+                c_text = c_text.split("```json", 1)[1].split("```", 1)[0].strip()
+            elif "```" in c_text:
+                c_text = c_text.split("```", 1)[1].split("```", 1)[0].strip()
             m = re.search(r"\{[\s\S]*\}", c_text)
             if m:
                 data = json.loads(m.group(0))
@@ -205,7 +218,7 @@ def _discover_bank_csv_schema(
                     desc_col = ai_desc
                 data_start = ai_start
         except Exception as exc:
-            logger.warning("Bank CSV AI schema mapping failed: %s. Using heuristic.", exc)
+            logger.warning("Bank CSV Gemini schema mapping failed: %s. Using heuristic.", exc)
 
     return {
         "amount_col_idx": amount_col,
@@ -384,63 +397,86 @@ def _extract_single_page_statement(
     filename: str,
     page_num: int,
 ) -> List[ExtractedBankTransaction]:
-    """Extract bank transactions from a single page's text or visual layout."""
-    llm = get_extractor_llm()
-    if not llm:
+    """Extract bank transactions from a single page's text or visual layout using Google GenAI SDK (gemini-2.5-flash-lite)."""
+    client = get_gemini_client()
+    if not client:
         return _fallback_regex_bank_extractor(text, filename)
 
-    try:
-        from langchain_core.messages import HumanMessage, SystemMessage
+    model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite").strip()
 
-        structured_llm = llm.with_structured_output(BankStatementBatchExtraction)
+    try:
+        from google.genai import types
+
+        config = types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=BankStatementBatchExtraction,
+            temperature=0.0,
+            system_instruction=(
+                f"You are an enterprise CFO auditor for SynaptiFi. Extract all incoming bank deposits, wire transfers, "
+                f"ACH credits, and transactions from Page {page_num} of this bank statement. "
+                f"Extract:\n"
+                f"- transaction_date: formatted strictly as YYYY-MM-DD\n"
+                f"- received_amount: positive float number representing deposit or transaction amount\n"
+                f"- description: transaction description, payer name, wire memo, or details\n"
+                f"- reference_id: check number or reference ID if present\n"
+                f"Return all identified incoming transactions."
+            ),
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+        )
 
         # 1. Text-based extraction if text is rich
         if text and len(text.strip()) > 25:
-            system_msg = SystemMessage(
-                content=(
-                    f"You are an enterprise CFO auditor. Extract all incoming bank deposits, wire transfers, "
-                    f"ACH credits, and transactions from Page {page_num} of this bank statement. "
-                    f"Extract:\n"
-                    f"- transaction_date: formatted strictly as YYYY-MM-DD\n"
-                    f"- received_amount: positive float number representing deposit or transaction amount\n"
-                    f"- description: transaction description, payer name, wire memo, or details\n"
-                    f"- reference_id: check number or reference ID if present\n"
-                    f"Return all identified incoming transactions."
-                )
+            prompt = f"Bank Statement Page {page_num} Content:\n\n{text}"
+            resp = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=config,
             )
-            human_msg = HumanMessage(content=f"Bank Statement Page {page_num} Content:\n\n{text}")
-            result = structured_llm.invoke([system_msg, human_msg])
-            if isinstance(result, BankStatementBatchExtraction) and result.transactions:
-                return result.transactions
+            if hasattr(resp, "parsed") and isinstance(resp.parsed, BankStatementBatchExtraction) and resp.parsed.transactions:
+                return resp.parsed.transactions
+            elif resp.text:
+                raw_text = resp.text.strip()
+                if "```json" in raw_text:
+                    raw_text = raw_text.split("```json", 1)[1].split("```", 1)[0].strip()
+                elif "```" in raw_text:
+                    raw_text = raw_text.split("```", 1)[1].split("```", 1)[0].strip()
+                data = json.loads(raw_text)
+                batch = BankStatementBatchExtraction(**data)
+                if batch.transactions:
+                    return batch.transactions
 
         # 2. Vision extraction if page is available and text is sparse
         if page is not None:
-            b64_img = _page_to_base64_image(page)
-            if b64_img:
-                image_url = f"data:image/png;base64,{b64_img}"
-                vision_msg = HumanMessage(
-                    content=[
-                        {
-                            "type": "text",
-                            "text": (
-                                f"Extract all incoming bank deposits, wire transfers, and transactions from this "
-                                f"bank statement image (Page {page_num}). For each record, provide transaction_date (YYYY-MM-DD), "
-                                f"received_amount (positive float), and description."
-                            ),
-                        },
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": image_url},
-                        },
-                    ]
+            pix = page.get_pixmap(dpi=150)
+            img_bytes = pix.tobytes("png")
+            if img_bytes:
+                part = types.Part.from_bytes(data=img_bytes, mime_type="image/png")
+                prompt = (
+                    f"Extract all incoming bank deposits, wire transfers, and transactions from this "
+                    f"bank statement image (Page {page_num}). For each record, provide transaction_date (YYYY-MM-DD), "
+                    f"received_amount (positive float), description, and reference_id."
                 )
-                result = structured_llm.invoke([vision_msg])
-                if isinstance(result, BankStatementBatchExtraction) and result.transactions:
-                    return result.transactions
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=[prompt, part],
+                    config=config,
+                )
+                if hasattr(resp, "parsed") and isinstance(resp.parsed, BankStatementBatchExtraction) and resp.parsed.transactions:
+                    return resp.parsed.transactions
+                elif resp.text:
+                    raw_text = resp.text.strip()
+                    if "```json" in raw_text:
+                        raw_text = raw_text.split("```json", 1)[1].split("```", 1)[0].strip()
+                    elif "```" in raw_text:
+                        raw_text = raw_text.split("```", 1)[1].split("```", 1)[0].strip()
+                    data = json.loads(raw_text)
+                    batch = BankStatementBatchExtraction(**data)
+                    if batch.transactions:
+                        return batch.transactions
 
         return _fallback_regex_bank_extractor(text, filename)
     except Exception as exc:
-        logger.warning("LLM bank extraction on page %d failed: %s. Using heuristic fallback.", page_num, exc)
+        logger.warning("Gemini bank extraction on page %d failed: %s. Using heuristic fallback.", page_num, exc)
         return _fallback_regex_bank_extractor(text, filename)
 
 

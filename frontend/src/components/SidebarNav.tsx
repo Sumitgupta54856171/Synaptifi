@@ -61,6 +61,8 @@ interface NavItem {
   badge?: string
   badgeVariant?: 'default' | 'outline' | 'secondary'
   category?: string
+  target?: string
+  rel?: string
 }
 
 export function SidebarNav({
@@ -177,6 +179,8 @@ export function SidebarNav({
       badge: 'Guide',
       badgeVariant: 'outline',
       category: 'TOOLS & AUDIT',
+      target: '_blank',
+      rel: 'noopener noreferrer',
     },
     {
       to: '/support',
@@ -367,6 +371,8 @@ export function SidebarNav({
                 <NavLink
                   to={item.to}
                   end={item.to === '/'}
+                  target={item.target}
+                  rel={item.rel}
                   className={({ isActive }) =>
                     cn(
                       'group flex items-center rounded-xl text-xs font-medium transition-all duration-150',
@@ -640,6 +646,8 @@ export function SidebarNav({
                   key={item.to}
                   to={item.to}
                   end={item.to === '/'}
+                  target={item.target}
+                  rel={item.rel}
                   onClick={() => setMobileMenuOpen(false)}
                   className={cn(
                     'flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium transition',

@@ -1,7 +1,7 @@
-"""AI Invoice Vision & Document Extractor for AutoCFO.
+"""AI Invoice Vision & Document Extractor for SynaptiFi.
 
 Supports Multi-Page and Multi-Invoice PDFs (e.g. 10-page document batches).
-Uses PyMuPDF (`fitz` / `pymupdf`) for page-by-page document inspection and LangChain/OpenAI
+Uses PyMuPDF (`fitz` / `pymupdf`) for page-by-page document inspection and Google GenAI SDK (`gemini-2.5-flash-lite`)
 for structured extraction of all separate invoices in a file.
 
 Persists each extracted invoice to PostgreSQL with status='pending' and cleans up temp files.
@@ -258,44 +258,7 @@ def _fallback_regex_page_extractor(text: str, filename: str, page_num: int) -> E
     )
 
 
-def get_extractor_llm():
-    """Initialize structured LLM using Fireworks AI or OpenAI."""
-    # 1. Fireworks AI (from FIREWORKS_API_KEY or OPENAI_API_KEY starting with fw_)
-    fw_key = os.getenv("FIREWORKS_API_KEY")
-    if not fw_key and os.getenv("OPENAI_API_KEY", "").startswith("fw_"):
-        fw_key = os.getenv("OPENAI_API_KEY")
-
-    if fw_key and fw_key.strip():
-        model_name = os.getenv("FIREWORKS_MODEL", "accounts/fireworks/models/minimax-m3").strip()
-        logger.info("Using Fireworks AI model '%s' for invoice extraction.", model_name)
-        try:
-            from langchain_openai import ChatOpenAI
-            return ChatOpenAI(
-                api_key=fw_key.strip(),
-                base_url="https://api.fireworks.ai/inference/v1",
-                model=model_name,
-                temperature=0.0,
-                timeout=25,
-            )
-        except Exception as e:
-            logger.warning("Failed initializing Fireworks LLM: %s", e)
-
-    # 2. OpenAI
-    openai_key = os.getenv("OPENAI_API_KEY")
-    if openai_key and openai_key.startswith("sk-"):
-        logger.info("Using OpenAI gpt-4o-mini for invoice extraction.")
-        try:
-            from langchain_openai import ChatOpenAI
-            return ChatOpenAI(
-                api_key=openai_key.strip(),
-                model="gpt-4o-mini",
-                temperature=0.0,
-                timeout=25,
-            )
-        except Exception as e:
-            logger.warning("Failed initializing OpenAI LLM: %s", e)
-
-    return None
+from gemini_client import get_gemini_client, get_extractor_llm
 
 
 def _extract_single_page_invoice(
@@ -305,60 +268,89 @@ def _extract_single_page_invoice(
     page_num: int,
     openai_key: Optional[str] = None,
 ) -> Optional[ExtractedInvoice]:
-    """Extract an invoice from a single page's text or image."""
-    llm = get_extractor_llm()
-    if not llm:
+    """Extract an invoice from a single page's text or image using Google GenAI SDK (gemini-2.5-flash-lite)."""
+    client = get_gemini_client()
+    if not client:
         return _fallback_regex_page_extractor(text, filename, page_num)
 
-    try:
-        from langchain_core.messages import HumanMessage, SystemMessage
+    model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite").strip()
 
-        structured_llm = llm.with_structured_output(ExtractedInvoice)
+    try:
+        from google.genai import types
+
+        config = types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=ExtractedInvoice,
+            temperature=0.0,
+            system_instruction=(
+                f"You are an enterprise CFO fraud detection & invoice auditor. Extract the vendor name, total amount due, "
+                f"payment due date (YYYY-MM-DD), invoice number, bank name, bank account number, bank routing/IFSC/SWIFT number, "
+                f"sender email, vendor Tax ID (GSTIN/EIN/VAT), subtotal, tax_amount, tax_type, tax_rate, and physical street address "
+                f"from Page {page_num} of this invoice document."
+            ),
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+        )
 
         # 1. Text-based extraction if text is rich
         if text and len(text.strip()) > 20:
-            system_msg = SystemMessage(
-                content=(
-                    f"You are an enterprise CFO fraud detection & invoice auditor. Extract the vendor name, total amount due, "
-                    f"payment due date (YYYY-MM-DD), invoice number, bank name, bank account number, bank routing/IFSC/SWIFT number, "
-                    f"sender email, vendor Tax ID (GSTIN/EIN/VAT), and physical street address from Page {page_num} of this invoice document."
-                )
+            prompt = f"Document Page {page_num} Text:\n\n{text}"
+            resp = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=config,
             )
-            human_msg = HumanMessage(content=f"Document Page {page_num} Text:\n\n{text}")
-            result = structured_llm.invoke([system_msg, human_msg])
-            if isinstance(result, ExtractedInvoice):
-                result.page_number = page_num
-                return result
+            parsed_invoice: Optional[ExtractedInvoice] = None
+            if hasattr(resp, "parsed") and isinstance(resp.parsed, ExtractedInvoice):
+                parsed_invoice = resp.parsed
+            elif resp.text:
+                raw_text = resp.text.strip()
+                if "```json" in raw_text:
+                    raw_text = raw_text.split("```json", 1)[1].split("```", 1)[0].strip()
+                elif "```" in raw_text:
+                    raw_text = raw_text.split("```", 1)[1].split("```", 1)[0].strip()
+                data = json.loads(raw_text)
+                parsed_invoice = ExtractedInvoice(**data)
+
+            if parsed_invoice:
+                parsed_invoice.page_number = page_num
+                return parsed_invoice
 
         # 2. Vision extraction if text is sparse and page is available
         if page is not None:
-            b64_img = _page_to_base64_image(page)
-            if b64_img:
-                image_url = f"data:image/png;base64,{b64_img}"
-                vision_msg = HumanMessage(
-                    content=[
-                        {
-                            "type": "text",
-                            "text": (
-                                f"Extract vendor_name, total amount, due_date (YYYY-MM-DD), invoice_number, "
-                                f"bank_name, bank_account_number, bank_routing_number, sender_email, "
-                                f"tax_id (GST/EIN/VAT), and physical_address from this invoice document image (Page {page_num})."
-                            ),
-                        },
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": image_url},
-                        },
-                    ]
+            pix = page.get_pixmap(dpi=150)
+            img_bytes = pix.tobytes("png")
+            if img_bytes:
+                part = types.Part.from_bytes(data=img_bytes, mime_type="image/png")
+                prompt = (
+                    f"Extract vendor_name, total amount, due_date (YYYY-MM-DD), invoice_number, "
+                    f"bank_name, bank_account_number, bank_routing_number, sender_email, "
+                    f"tax_id (GST/EIN/VAT), subtotal, tax_amount, tax_type, tax_rate, and physical_address "
+                    f"from this invoice document image (Page {page_num})."
                 )
-                result = structured_llm.invoke([vision_msg])
-                if isinstance(result, ExtractedInvoice):
-                    result.page_number = page_num
-                    return result
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=[prompt, part],
+                    config=config,
+                )
+                parsed_invoice = None
+                if hasattr(resp, "parsed") and isinstance(resp.parsed, ExtractedInvoice):
+                    parsed_invoice = resp.parsed
+                elif resp.text:
+                    raw_text = resp.text.strip()
+                    if "```json" in raw_text:
+                        raw_text = raw_text.split("```json", 1)[1].split("```", 1)[0].strip()
+                    elif "```" in raw_text:
+                        raw_text = raw_text.split("```", 1)[1].split("```", 1)[0].strip()
+                    data = json.loads(raw_text)
+                    parsed_invoice = ExtractedInvoice(**data)
+
+                if parsed_invoice:
+                    parsed_invoice.page_number = page_num
+                    return parsed_invoice
 
         return _fallback_regex_page_extractor(text, filename, page_num)
     except Exception as exc:
-        logger.warning("LLM extraction on page %d failed: %s. Using heuristic fallback.", page_num, exc)
+        logger.warning("Gemini extraction on page %d failed: %s. Using heuristic fallback.", page_num, exc)
         return _fallback_regex_page_extractor(text, filename, page_num)
 
 
@@ -597,15 +589,15 @@ def _discover_schema_mapping_with_ai(
     sample_rows: List[List[str]],
     num_cols: int,
 ) -> CSVSchemaMapping:
-    """Uses AI to inspect custom headers and the first 2-3 sample rows, mapping them to the AutoCFO Backend Schema."""
+    """Uses Google GenAI SDK to inspect custom headers and the first 2-3 sample rows, mapping them to the Backend Schema."""
     heuristic_map = _heuristic_column_mapping(headers, sample_rows, num_cols)
 
-    llm = get_extractor_llm()
-    if not llm:
+    client = get_gemini_client()
+    if not client:
         return heuristic_map
 
     prompt = (
-        "You are an AI Data Schema Auditor for AutoCFO.\n"
+        "You are an AI Data Schema Auditor for SynaptiFi.\n"
         "The uploaded file structure and column names do not match our standard Backend Schema.\n"
         "Inspect the column names and the first 2 to 3 sample rows of actual data to map each field to the Backend Target Schema.\n\n"
         "BACKEND TARGET SCHEMA:\n"
@@ -633,22 +625,35 @@ def _discover_schema_mapping_with_ai(
     )
 
     try:
-        from langchain_core.messages import HumanMessage, SystemMessage
-        resp = llm.invoke([
-            SystemMessage(content="You are an enterprise schema mapping assistant. Output only JSON."),
-            HumanMessage(content=prompt),
-        ])
-        content = resp.content.strip()
-        if "```json" in content:
-            content = content.split("```json", 1)[1].split("```", 1)[0].strip()
-        elif "```" in content:
-            content = content.split("```", 1)[1].split("```", 1)[0].strip()
+        from google.genai import types
+        model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite").strip()
+        config = types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=CSVSchemaMapping,
+            temperature=0.0,
+            system_instruction="You are an enterprise schema mapping assistant. Output only JSON.",
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+        )
+        resp = client.models.generate_content(
+            model=model_name,
+            contents=prompt,
+            config=config,
+        )
+        if hasattr(resp, "parsed") and isinstance(resp.parsed, CSVSchemaMapping):
+            data = resp.parsed.model_dump()
+        elif resp.text:
+            content = resp.text.strip()
+            if "```json" in content:
+                content = content.split("```json", 1)[1].split("```", 1)[0].strip()
+            elif "```" in content:
+                content = content.split("```", 1)[1].split("```", 1)[0].strip()
+            m = re.search(r"\{[\s\S]*\}", content)
+            if m:
+                content = m.group(0)
+            data = json.loads(content)
+        else:
+            return heuristic_map
 
-        m = re.search(r"\{[\s\S]*\}", content)
-        if m:
-            content = m.group(0)
-
-        data = json.loads(content)
         ai_amount_idx = int(data.get("amount_col_idx", -1))
         ai_vendor_idx = int(data.get("vendor_col_idx", -1))
         ai_date_idx = int(data.get("date_col_idx", -1))
@@ -674,7 +679,7 @@ def _discover_schema_mapping_with_ai(
             data_start_row_idx=ai_data_start,
         )
     except Exception as exc:
-        logger.warning("AI schema discovery failed: %s. Using heuristic mapping.", exc)
+        logger.warning("Gemini AI schema discovery failed: %s. Using heuristic mapping.", exc)
         return heuristic_map
 
 
