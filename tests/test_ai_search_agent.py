@@ -139,14 +139,17 @@ async def test_ai_search_agent_detects_fire_invoice_and_pending():
 @pytest.mark.asyncio
 async def test_api_search_ai_query_endpoint():
     """Test POST /api/search/ai-query API endpoint."""
+    async with AsyncSessionLocal() as session:
+        inv = Invoice(
+            vendor_name="Microsoft Azure",
+            amount=850.00,
+            due_date=date(2026, 9, 18),
+            status=InvoiceStatus.PENDING.value,
+        )
+        session.add(inv)
+        await session.commit()
+
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        # Create invoice
-        inv_payload = {
-            "vendor_name": "Microsoft Azure",
-            "amount": 850.00,
-            "due_date": "2026-09-18",
-        }
-        await client.post("/api/invoices/", json=inv_payload)
 
         # Query search agent
         query_payload = {

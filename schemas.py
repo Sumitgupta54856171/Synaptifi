@@ -677,6 +677,10 @@ class AISearchSummary(BaseModel):
     total_transaction_amount: Optional[float] = 0.0
     has_matching_transaction: Optional[bool] = False
     searched_transaction_id: Optional[int] = None
+    scope_type: Optional[str] = "broad_search"
+    variance_amount: Optional[float] = None
+    overpayment_amount: Optional[float] = None
+    underpayment_amount: Optional[float] = None
 
 
 class AISearchQueryResponse(BaseModel):
@@ -688,6 +692,9 @@ class AISearchQueryResponse(BaseModel):
     invoices: List[AISearchInvoiceItem]
     matched_transactions: List[AISearchTransactionItem]
     suggested_followups: List[str]
+    scope_type: Optional[str] = "broad_search"
+    primary_records: Optional[Dict[str, Any]] = None
+    related_records: Optional[Dict[str, Any]] = None
 
 
 # ---------------------------------------------------------
