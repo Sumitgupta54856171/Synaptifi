@@ -332,6 +332,51 @@ export interface ApplyMultiMatchResponse {
   resolution_notes: string
 }
 
+export interface PreIdentifiedSplitTransaction {
+  id: number
+  amount: number
+  transaction_date: string
+  description: string
+  is_matched: boolean
+}
+
+export interface PreIdentifiedSplitCandidate {
+  invoice_id: number
+  invoice_number?: string
+  vendor_name: string
+  invoice_amount: number
+  total_ledger_amount: number
+  shortfall: number
+  coverage_pct: number
+  status: string
+  reasoning: string
+  confidence: number
+  match_type: string
+  requires_human_review: boolean
+  transactions: PreIdentifiedSplitTransaction[]
+}
+
+export interface SplitSettings {
+  status: string
+  split_auto_accept_pct?: number | null
+  split_auto_accept_amount?: number | null
+  message?: string | null
+}
+
+export interface AutoAcceptQualifiedResponse {
+  status: string
+  auto_accepted_count: number
+  invoice_ids: number[]
+  message: string
+}
+
+export interface RejectSplitCandidateResponse {
+  status: string
+  message: string
+  invoice_id: number
+  invoice_status: string
+}
+
 // ---------------------------------------------------------
 // File Merge & Consolidation Types
 // ---------------------------------------------------------
@@ -1266,6 +1311,43 @@ export interface PartialMatchingStatsResponse {
 export interface SendRemainderNoticeRequest {
   invoice_id: number
   custom_message?: string | null
+}
+
+export interface PartialSettings {
+  status: string
+  partial_auto_accept_pct?: number | null
+  partial_auto_accept_amount?: number | null
+  message?: string | null
+}
+
+export interface PartialSettingsUpdateRequest {
+  partial_auto_accept_pct?: number | null
+  partial_auto_accept_amount?: number | null
+}
+
+export interface ApprovePartialCompleteResponse {
+  status: string
+  invoice_id: number
+  invoice_number: string
+  vendor_name: string
+  status_label: string
+  already_paid: number
+  remaining_balance: number
+  message: string
+}
+
+export interface AutoApproveQualifiedPartialsResponse {
+  status: string
+  message: string
+  auto_approved_count: number
+  approved_invoices: Array<{
+    invoice_id: number
+    invoice_number: string
+    vendor_name: string
+    total_amount: number
+    already_paid: number
+    remaining_balance: number
+  }>
 }
 
 export interface InvoiceTaxBase {

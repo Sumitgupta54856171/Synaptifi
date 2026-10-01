@@ -413,6 +413,12 @@ class InvoiceBatchItem(BaseModel):
     description: Optional[str] = Field(default=None)
     status: Optional[str] = Field(default="pending")
     user_id: Optional[int] = None
+    # Tax fields
+    tax_applied: bool = Field(default=False, description="Whether tax is applied")
+    subtotal: Optional[float] = Field(default=None, description="Subtotal before tax")
+    tax_amount: Optional[float] = Field(default=None, description="Tax amount")
+    tax_type: Optional[str] = Field(default="GST", description="Tax type: GST, VAT, Sales Tax")
+    tax_rate: Optional[float] = Field(default=None, description="Tax rate percentage")
 
 
 class InvoiceBatchImportPayload(BaseModel):
@@ -491,6 +497,30 @@ class ApplyMultiMatchResponse(BaseModel):
     reconciled_amount: float
     matched_ledger_ids: List[int]
     resolution_notes: str
+
+
+class RejectSplitCandidateRequest(BaseModel):
+    invoice_id: int = Field(..., description="Target invoice ID to reject as split match")
+    reason: Optional[str] = Field(default=None, description="Optional rejection note or reason")
+
+
+class RejectSplitCandidateResponse(BaseModel):
+    status: str
+    message: str
+    invoice_id: int
+    invoice_status: str
+
+
+class SplitSettingsUpdateRequest(BaseModel):
+    split_auto_accept_pct: Optional[float] = Field(default=None, ge=0.0, le=100.0, description="Max shortfall percent to auto-accept without human review")
+    split_auto_accept_amount: Optional[float] = Field(default=None, ge=0.0, description="Max shortfall dollar amount to auto-accept without human review")
+
+
+class SplitSettingsResponse(BaseModel):
+    status: str = "success"
+    split_auto_accept_pct: Optional[float] = None
+    split_auto_accept_amount: Optional[float] = None
+    message: Optional[str] = None
 
 
 # ---------------------------------------------------------
@@ -585,6 +615,40 @@ class PartialMatchingStatsResponse(BaseModel):
 class SendRemainderNoticeRequest(BaseModel):
     invoice_id: int
     custom_message: Optional[str] = None
+
+
+class PartialSettingsUpdateRequest(BaseModel):
+    partial_auto_accept_pct: Optional[float] = Field(default=None, ge=0.0, le=100.0, description="Max shortfall percent to auto-approve partial invoice as complete")
+    partial_auto_accept_amount: Optional[float] = Field(default=None, ge=0.0, description="Max shortfall dollar amount to auto-approve partial invoice as complete")
+
+
+class PartialSettingsResponse(BaseModel):
+    status: str = "success"
+    partial_auto_accept_pct: Optional[float] = None
+    partial_auto_accept_amount: Optional[float] = None
+    message: Optional[str] = None
+
+
+class ApprovePartialCompleteRequest(BaseModel):
+    notes: Optional[str] = Field(default=None, description="Optional notes regarding completion approval")
+
+
+class ApprovePartialCompleteResponse(BaseModel):
+    status: str = "success"
+    invoice_id: int
+    invoice_number: str
+    vendor_name: str
+    status_label: str
+    already_paid: float
+    remaining_balance: float
+    message: str
+
+
+class AutoApproveQualifiedPartialsResponse(BaseModel):
+    status: str = "success"
+    message: str
+    auto_approved_count: int
+    approved_invoices: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------

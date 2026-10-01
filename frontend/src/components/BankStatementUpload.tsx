@@ -37,54 +37,100 @@ export function BankStatementUpload({ onUploadSuccess }: BankStatementUploadProp
   const fileInputRef = useRef<HTMLInputElement>(null)
   const pollingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const pollCountRef = useRef<number>(0)
+  const consecutiveErrorsRef = useRef<number>(0)
 
   // Clean up timer on unmount
   useEffect(() => {
     return () => {
       if (pollingIntervalRef.current) {
         clearInterval(pollingIntervalRef.current)
+        pollingIntervalRef.current = null
       }
     }
   }, [])
 
   // Poll task status every 2 seconds until terminal state with 80s safety timeout
   const startPolling = (taskId: string) => {
-    if (pollingIntervalRef.current) clearInterval(pollingIntervalRef.current)
+    if (pollingIntervalRef.current) {
+      clearInterval(pollingIntervalRef.current)
+      pollingIntervalRef.current = null
+    }
     pollCountRef.current = 0
+    consecutiveErrorsRef.current = 0
 
     pollingIntervalRef.current = setInterval(async () => {
       pollCountRef.current += 1
       if (pollCountRef.current > 40) {
         // 80 seconds timeout reached
-        if (pollingIntervalRef.current) clearInterval(pollingIntervalRef.current)
+        if (pollingIntervalRef.current) {
+          clearInterval(pollingIntervalRef.current)
+          pollingIntervalRef.current = null
+        }
         setUploading(false)
         const msg = 'Extraction timed out. The document may still be processing in the background.'
         setErrorMessage(msg)
         toast.warning('Extraction Processing in Background', { description: msg })
+        try {
+          onUploadSuccess()
+        } catch {}
         return
       }
 
       try {
         const status = await getTaskStatus(taskId)
-        setTaskState(status)
+        consecutiveErrorsRef.current = 0
 
         if (status.status === 'SUCCESS') {
-          if (pollingIntervalRef.current) clearInterval(pollingIntervalRef.current)
+          if (pollingIntervalRef.current) {
+            clearInterval(pollingIntervalRef.current)
+            pollingIntervalRef.current = null
+          }
           setUploading(false)
+          setTaskState({
+            ...status,
+            result: status.result || {
+              total_extracted: 0,
+              transactions: [],
+            },
+          })
           toast.success('Statement Processed Successfully', {
             description: status.message || 'Transactions extracted and added to bank ledger.',
           })
           // Trigger parent ledger list refresh
-          onUploadSuccess()
+          try {
+            onUploadSuccess()
+          } catch (e) {
+            console.error('Error refreshing ledger on upload success:', e)
+          }
         } else if (status.status === 'FAILURE') {
-          if (pollingIntervalRef.current) clearInterval(pollingIntervalRef.current)
+          if (pollingIntervalRef.current) {
+            clearInterval(pollingIntervalRef.current)
+            pollingIntervalRef.current = null
+          }
           setUploading(false)
+          setTaskState(status)
           const errText = status.error || 'AI Statement Extraction task failed.'
           setErrorMessage(errText)
           toast.error('AI Statement Extraction Failed', { description: errText })
+        } else {
+          setTaskState(status)
         }
       } catch (err: unknown) {
+        consecutiveErrorsRef.current += 1
         console.error('Polling error:', err)
+        if (consecutiveErrorsRef.current >= 4) {
+          if (pollingIntervalRef.current) {
+            clearInterval(pollingIntervalRef.current)
+            pollingIntervalRef.current = null
+          }
+          setUploading(false)
+          const errMsg = err instanceof Error ? err.message : 'Unable to check statement extraction status.'
+          setErrorMessage(errMsg)
+          toast.error('Polling Stopped', { description: errMsg })
+          try {
+            onUploadSuccess()
+          } catch {}
+        }
       }
     }, 2000)
   }
@@ -311,7 +357,7 @@ export function BankStatementUpload({ onUploadSuccess }: BankStatementUploadProp
         )}
 
         {/* Success State */}
-        {taskState?.status === 'SUCCESS' && taskState.result && (
+        {taskState?.status === 'SUCCESS' && (
           <div className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20 space-y-3">
             <div className="flex items-start justify-between">
               <div className="flex items-center gap-2.5">
@@ -321,9 +367,9 @@ export function BankStatementUpload({ onUploadSuccess }: BankStatementUploadProp
                     Bank Statement Extraction Complete!
                   </h4>
                   <p className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80">
-                    {taskState.result.transactions && taskState.result.transactions.length > 0
+                    {taskState.result?.transactions && taskState.result.transactions.length > 0
                       ? `Extracted and committed ${taskState.result.total_extracted || taskState.result.transactions.length} transaction(s) directly to the Bank Ledger.`
-                      : 'Bank transactions recorded to database. Ready for AI invoice matching.'}
+                      : (taskState.message || 'Bank transactions recorded to database. Ready for AI invoice matching.')}
                   </p>
                 </div>
               </div>
@@ -333,7 +379,7 @@ export function BankStatementUpload({ onUploadSuccess }: BankStatementUploadProp
             </div>
 
             {/* Extracted Transactions Table */}
-            {taskState.result.transactions && taskState.result.transactions.length > 0 && (
+            {taskState.result?.transactions && taskState.result.transactions.length > 0 && (
               <div className="border border-border/80 rounded-lg overflow-hidden bg-background">
                 <div className="max-h-64 overflow-y-auto">
                   <table className="w-full text-xs text-left">
@@ -347,7 +393,7 @@ export function BankStatementUpload({ onUploadSuccess }: BankStatementUploadProp
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border/60">
-                      {taskState.result.transactions.map((tx) => (
+                      {taskState.result?.transactions?.map((tx) => (
                         <tr key={tx.id} className="hover:bg-muted/30 transition-colors">
                           <td className="px-3 py-2 font-mono font-bold text-foreground">
                             #TX-{tx.id}
@@ -373,10 +419,10 @@ export function BankStatementUpload({ onUploadSuccess }: BankStatementUploadProp
                 </div>
                 <div className="px-3 py-2 bg-muted/40 border-t border-border/60 flex items-center justify-between text-xs font-semibold">
                   <span className="text-muted-foreground">
-                    Total Transactions Extracted: {taskState.result.transactions.length}
+                    Total Transactions Extracted: {taskState.result?.transactions?.length || 0}
                   </span>
                   <span className="text-emerald-700 dark:text-emerald-400 font-bold">
-                    Statement Total: {formatCurrency(Number(taskState.result.total_amount || 0))}
+                    Statement Total: {formatCurrency(Number(taskState.result?.total_amount || 0))}
                   </span>
                 </div>
               </div>

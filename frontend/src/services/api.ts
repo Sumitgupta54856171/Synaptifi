@@ -14,6 +14,10 @@ import type {
   TransactionItem,
   MultiMatchScanResponse,
   ApplyMultiMatchResponse,
+  PreIdentifiedSplitCandidate,
+  SplitSettings,
+  AutoAcceptQualifiedResponse,
+  RejectSplitCandidateResponse,
   UploadInvoiceResponse,
   MergeProcessResponse,
   ImportLedgerBatchItem,
@@ -71,6 +75,10 @@ import type {
   AcceptPartialMatchResponse,
   AcceptExceptionPartialMatchResponse,
   RejectPartialMatchRequest,
+  PartialSettings,
+  PartialSettingsUpdateRequest,
+  ApprovePartialCompleteResponse,
+  AutoApproveQualifiedPartialsResponse,
 } from '../types'
 
 export type {
@@ -284,6 +292,88 @@ export async function applyMultiTransactionMatch(
   }
   return res.json()
 }
+
+export async function rejectSplitCandidate(
+  invoiceId: number,
+  reason?: string
+): Promise<RejectSplitCandidateResponse> {
+  const authHeaders = await getAuthHeaders()
+  const res = await fetch(`${API_BASE_URL}/api/reconciliation/multi-match/reject`, {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      invoice_id: invoiceId,
+      reason: reason || undefined,
+    }),
+  })
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}))
+    throw new Error(errorData.detail || `Failed to reject split candidate (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function fetchPreIdentifiedSplitCandidates(): Promise<{
+  status: string
+  total_pre_identified: number
+  candidates: PreIdentifiedSplitCandidate[]
+}> {
+  const authHeaders = await getAuthHeaders()
+  const res = await fetch(`${API_BASE_URL}/api/reconciliation/multi-match/pre-identified`, {
+    method: 'GET',
+    headers: { ...authHeaders },
+  })
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}))
+    throw new Error(errorData.detail || `Failed to fetch pre-identified split candidates (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function fetchSplitSettings(): Promise<SplitSettings> {
+  const authHeaders = await getAuthHeaders()
+  const res = await fetch(`${API_BASE_URL}/api/reconciliation/split-settings`, {
+    method: 'GET',
+    headers: { ...authHeaders },
+  })
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}))
+    throw new Error(errorData.detail || `Failed to fetch split settings (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function updateSplitSettings(payload: {
+  split_auto_accept_pct?: number | null
+  split_auto_accept_amount?: number | null
+}): Promise<SplitSettings> {
+  const authHeaders = await getAuthHeaders()
+  const res = await fetch(`${API_BASE_URL}/api/reconciliation/split-settings`, {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}))
+    throw new Error(errorData.detail || `Failed to update split settings (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function autoAcceptQualifiedSplits(): Promise<AutoAcceptQualifiedResponse> {
+  const authHeaders = await getAuthHeaders()
+  const res = await fetch(`${API_BASE_URL}/api/reconciliation/multi-match/auto-accept-qualified`, {
+    method: 'POST',
+    headers: { ...authHeaders },
+  })
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}))
+    throw new Error(errorData.detail || `Failed to auto-accept qualified splits (${res.status})`)
+  }
+  return res.json()
+}
+
+
 
 export async function runReconciliation(
   options?: RunReconciliationOptions
@@ -1507,6 +1597,64 @@ export async function sendRemainderNotice(
   if (!res.ok) {
     const errorData = await res.json().catch(() => ({}))
     throw new Error(errorData.detail || `Failed to send remainder notice (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function approvePartialInvoiceComplete(
+  invoiceId: number,
+  notes?: string
+): Promise<ApprovePartialCompleteResponse> {
+  const authHeaders = await getAuthHeaders()
+  const res = await fetch(`${API_BASE_URL}/api/partial-matching/invoices/${invoiceId}/approve-complete`, {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ notes: notes || undefined }),
+  })
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}))
+    throw new Error(errorData.detail || `Failed to approve invoice #${invoiceId} as complete (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function fetchPartialSettings(): Promise<PartialSettings> {
+  const authHeaders = await getAuthHeaders()
+  const res = await fetch(`${API_BASE_URL}/api/partial-matching/settings`, {
+    headers: authHeaders,
+  })
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}))
+    throw new Error(errorData.detail || `Failed to fetch partial settings (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function updatePartialSettings(
+  payload: PartialSettingsUpdateRequest
+): Promise<PartialSettings> {
+  const authHeaders = await getAuthHeaders()
+  const res = await fetch(`${API_BASE_URL}/api/partial-matching/settings`, {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}))
+    throw new Error(errorData.detail || `Failed to update partial settings (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function autoApproveQualifiedPartials(): Promise<AutoApproveQualifiedPartialsResponse> {
+  const authHeaders = await getAuthHeaders()
+  const res = await fetch(`${API_BASE_URL}/api/partial-matching/auto-approve-qualified`, {
+    method: 'POST',
+    headers: authHeaders,
+  })
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}))
+    throw new Error(errorData.detail || `Failed to auto-approve qualified partial invoices (${res.status})`)
   }
   return res.json()
 }

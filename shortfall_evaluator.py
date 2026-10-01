@@ -298,8 +298,34 @@ async def evaluate_shortfall_5_layers(
     # -----------------------------------------------------------------------
     # Layer 5: MULTI-TRANSACTION / SPLIT CHECK
     # -----------------------------------------------------------------------
-    # Check if there are other unmatched bank transactions that, combined with candidate_ledger,
-    # sum up to invoice_amount
+    # IMPORTANT: Only run split check when the shortfall is LARGE (not a wire fee).
+    # If shortfall already passed Layers 1 & 2 (within pct & absolute limits),
+    # it is a bank fee — do NOT route it to split matching.
+    # Split matching is only relevant when no single-transaction explanation works.
+    #
+    # Also require the candidate "other" ledger to belong to the same vendor
+    # to prevent false positives from amount coincidences across vendors.
+
+    # Small shortfall that passed Layers 1+2 — treat as unexplained fee, accept it
+    if shortfall <= effective_max_absolute and shortfall_pct <= effective_max_pct:
+        audit_note = (
+            f"Layer 5 Fallback Accepted: Shortfall of ${shortfall:,.2f} ({shortfall_pct:.2f}%) is within "
+            f"configured tolerance ({effective_max_pct:.1f}% / ${effective_max_absolute:,.2f}). "
+            "No historical fee pattern found and no standard fee signature matched, but gap is within "
+            "acceptable limits. Auto-accepted as paid_with_fee pending CFO periodic audit."
+        )
+        return ShortfallEvaluationResult(
+            is_acceptable_fee=True,
+            decision="paid_with_fee",
+            layer_passed=5,
+            shortfall_amount=shortfall,
+            shortfall_pct=shortfall_pct,
+            fee_amount=shortfall,
+            reasoning=audit_note,
+            audit_notes=audit_note,
+        )
+
+    # Large shortfall — check if it's actually a split payment scenario
     other_query = (
         select(BankLedger)
         .where(

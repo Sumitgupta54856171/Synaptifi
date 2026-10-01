@@ -40,9 +40,11 @@ from schemas import (
 from services.rate_limiter import UPLOAD_RATE_LIMIT, limiter
 from services.task_service import (
     ALLOWED_EXTENSIONS,
+    ALLOWED_LEDGER_EXTENSIONS,
     IN_MEMORY_TASKS,
     TEMP_DIR,
     _run_local_extract,
+    _run_local_bank_extract,
 )
 
 logger = logging.getLogger('autocfo.controllers.invoices')
@@ -349,7 +351,7 @@ async def list_tax_invoices(
             if inv.ai_reconciliation_scheduled
             else "General Invoice"
         )
-        recon_amt = subtotal if inv.tax_applied else total
+        recon_amt = total
 
         items.append(
             InvoiceTaxItem(
@@ -512,8 +514,9 @@ async def apply_invoice_tax(
         db.add(tax_rec)
 
     invoice.tax_applied = True
-    if invoice.status == InvoiceStatus.PENDING.value:
-        invoice.amount = subtotal
+    # Keep invoice.amount as the full total (bank transactions reconcile against full invoice total)
+    if invoice.status == InvoiceStatus.PENDING.value and total > 0:
+        invoice.amount = total
 
     await db.commit()
     await db.refresh(invoice)
@@ -713,6 +716,7 @@ async def import_invoices_batch(
             if item.description:
                 notes = f"{notes} | {item.description}".strip(" |")
 
+            has_tax = bool(getattr(item, 'tax_applied', False) or getattr(item, 'tax_amount', None) or getattr(item, 'subtotal', None))
             new_inv = Invoice(
                 user_id=uid,
                 invoice_number=clean_num,
@@ -726,9 +730,35 @@ async def import_invoices_batch(
                 status=item.status or InvoiceStatus.PENDING.value,
                 reasoning="Imported from duplicate review dashboard.",
                 resolution_notes=notes or None,
+                tax_applied=has_tax,
             )
             db.add(new_inv)
             saved_invoices.append(new_inv)
+
+        await db.flush()  # Get IDs for InvoiceTax FK references
+
+        # Create InvoiceTax records for invoices with tax data
+        for inv, item in zip(saved_invoices, payload.invoices):
+            has_tax = bool(getattr(item, 'tax_applied', False) or getattr(item, 'tax_amount', None) or getattr(item, 'subtotal', None))
+            if has_tax:
+                t_sub = getattr(item, 'subtotal', None)
+                t_tax = getattr(item, 'tax_amount', None)
+                t_rate = getattr(item, 'tax_rate', None) or 18.0
+                t_type = getattr(item, 'tax_type', None) or "GST"
+                if t_sub is None:
+                    t_sub = round(item.amount / (1 + (t_rate / 100)), 2)
+                if t_tax is None:
+                    t_tax = round(item.amount - t_sub, 2)
+                t_total = round(t_sub + t_tax, 2)
+                tax_rec = InvoiceTax(
+                    invoice_id=inv.id,
+                    subtotal=t_sub,
+                    tax_amount=t_tax,
+                    total=t_total,
+                    tax_type=t_type,
+                    tax_rate=t_rate,
+                )
+                db.add(tax_rec)
 
         await db.commit()
         for inv in saved_invoices:
@@ -763,61 +793,8 @@ async def import_invoices_batch(
 # ---------------------------------------------------------
 # Invoice Document Upload & Asynchronous AI Extraction
 # ---------------------------------------------------------
-TEMP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "temp")
-os.makedirs(TEMP_DIR, exist_ok=True)
-ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".csv"}
-ALLOWED_LEDGER_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".csv"}
-
-# In-memory tracking for extraction tasks: provides self-healing when Celery worker is unavailable/stopped
-IN_MEMORY_TASKS: Dict[str, Dict[str, Any]] = {}
-
-
-def _run_local_extract(task_id: str, file_path: str, user_id: int = 1):
-    """Fallback local executor that processes extraction directly when Celery is inactive."""
-    logger.info("Starting local async extraction for task [%s] on file: %s (user_id=%s)", task_id, file_path, user_id)
-    try:
-        if task_id in IN_MEMORY_TASKS:
-            IN_MEMORY_TASKS[task_id]["status"] = "PROGRESS"
-            IN_MEMORY_TASKS[task_id]["message"] = "Processing document with PyMuPDF and AI Vision..."
-        result = extract_and_persist_invoice(file_path, user_id=user_id)
-        if task_id in IN_MEMORY_TASKS:
-            IN_MEMORY_TASKS[task_id]["status"] = "SUCCESS"
-            IN_MEMORY_TASKS[task_id]["message"] = "Invoice extracted and persisted to database with status='pending'."
-            IN_MEMORY_TASKS[task_id]["result"] = result
-            IN_MEMORY_TASKS[task_id]["completed_at"] = time.time()
-        logger.info("Local extraction completed successfully for task [%s]", task_id)
-    except Exception as exc:
-        logger.error("Local extraction failed for task [%s]: %s", task_id, exc, exc_info=True)
-        if task_id in IN_MEMORY_TASKS:
-            IN_MEMORY_TASKS[task_id]["status"] = "FAILURE"
-            IN_MEMORY_TASKS[task_id]["message"] = "AI invoice extraction encountered an error."
-            IN_MEMORY_TASKS[task_id]["error"] = str(exc)
-            IN_MEMORY_TASKS[task_id]["completed_at"] = time.time()
-
-
-def _run_local_bank_extract(task_id: str, file_path: str, user_id: int = 1):
-    """Fallback local executor that processes bank statement extraction directly when Celery is inactive."""
-    logger.info("Starting local async bank extraction for task [%s] on file: %s (user_id=%s)", task_id, file_path, user_id)
-    try:
-        if task_id in IN_MEMORY_TASKS:
-            IN_MEMORY_TASKS[task_id]["status"] = "PROGRESS"
-            IN_MEMORY_TASKS[task_id]["message"] = "Processing bank statement with PyMuPDF & AI..."
-        result = extract_and_persist_bank_statement(file_path, user_id=user_id)
-        if task_id in IN_MEMORY_TASKS:
-            IN_MEMORY_TASKS[task_id]["status"] = "SUCCESS"
-            IN_MEMORY_TASKS[task_id]["message"] = (
-                f"Successfully extracted {result.get('total_extracted', 0)} bank transaction(s) and persisted to ledger."
-            )
-            IN_MEMORY_TASKS[task_id]["result"] = result
-            IN_MEMORY_TASKS[task_id]["completed_at"] = time.time()
-        logger.info("Local bank extraction completed successfully for task [%s]", task_id)
-    except Exception as exc:
-        logger.error("Local bank extraction failed for task [%s]: %s", task_id, exc, exc_info=True)
-        if task_id in IN_MEMORY_TASKS:
-            IN_MEMORY_TASKS[task_id]["status"] = "FAILURE"
-            IN_MEMORY_TASKS[task_id]["message"] = "AI bank statement extraction encountered an error."
-            IN_MEMORY_TASKS[task_id]["error"] = str(exc)
-            IN_MEMORY_TASKS[task_id]["completed_at"] = time.time()
+# Note: IN_MEMORY_TASKS, TEMP_DIR, _run_local_extract, and _run_local_bank_extract
+# are imported from services.task_service to provide a single, unified async task registry across all controllers.
 
 
 @router.post(

@@ -4,14 +4,29 @@ import {
   applyMultiTransactionMatch,
   fetchExceptions,
   fetchLedger,
+  fetchPreIdentifiedSplitCandidates,
+  fetchSplitSettings,
+  updateSplitSettings,
+  autoAcceptQualifiedSplits,
+  rejectSplitCandidate,
 } from '../services/api'
-import type { MultiMatchScanResponse, Invoice, BankLedger } from '../types'
+import type {
+  MultiMatchScanResponse,
+  Invoice,
+  BankLedger,
+  PreIdentifiedSplitCandidate,
+  SplitSettings,
+  AutoAcceptQualifiedResponse,
+  RejectSplitCandidateResponse,
+} from '../types'
 import { toast } from '@/components/ui/sonner'
 
 export const SPLIT_RECONCILIATION_QUERY_KEYS = {
   all: ['splitReconciliation'] as const,
   exceptions: ['splitReconciliation', 'exceptions'] as const,
   unmatchedLedger: ['splitReconciliation', 'unmatchedLedger'] as const,
+  preIdentified: ['splitReconciliation', 'preIdentified'] as const,
+  settings: ['splitReconciliation', 'settings'] as const,
 }
 
 export function useSplitExceptions() {
@@ -27,6 +42,18 @@ export function useSplitUnmatchedLedger() {
     queryKey: SPLIT_RECONCILIATION_QUERY_KEYS.unmatchedLedger,
     queryFn: () => fetchLedger(false),
     staleTime: 1000 * 30,
+  })
+}
+
+/** Fast query — returns invoices the AI agent already flagged as split candidates. No combinatorial scan. */
+export function usePreIdentifiedSplitCandidates() {
+  return useQuery<PreIdentifiedSplitCandidate[]>({
+    queryKey: SPLIT_RECONCILIATION_QUERY_KEYS.preIdentified,
+    queryFn: async () => {
+      const res = await fetchPreIdentifiedSplitCandidates()
+      return res.candidates
+    },
+    staleTime: 1000 * 60,
   })
 }
 
@@ -58,7 +85,83 @@ export function useApplySplitMatchMutation() {
     },
     onError: (err) => {
       toast.error('Reconciliation Failed', {
-        description: err.message || 'Failed to apply multi-transaction match.',
+        description: err.message || 'Failed to apply split reconciliation.',
+      })
+    },
+  })
+}
+
+export function useSplitSettings() {
+  return useQuery<SplitSettings>({
+    queryKey: SPLIT_RECONCILIATION_QUERY_KEYS.settings,
+    queryFn: () => fetchSplitSettings(),
+    staleTime: 1000 * 60,
+  })
+}
+
+export function useUpdateSplitSettingsMutation() {
+  const queryClient = useQueryClient()
+  return useMutation<
+    SplitSettings,
+    Error,
+    { split_auto_accept_pct?: number | null; split_auto_accept_amount?: number | null }
+  >({
+    mutationFn: (payload) => updateSplitSettings(payload),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: SPLIT_RECONCILIATION_QUERY_KEYS.settings })
+      toast.success('Settings Saved', {
+        description: 'Split auto-accept shortfall limit updated.',
+      })
+    },
+    onError: (err) => {
+      toast.error('Save Failed', {
+        description: err.message || 'Failed to save split auto-acceptance settings.',
+      })
+    },
+  })
+}
+
+export function useAutoAcceptQualifiedMutation() {
+  const queryClient = useQueryClient()
+  return useMutation<AutoAcceptQualifiedResponse, Error>({
+    mutationFn: () => autoAcceptQualifiedSplits(),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: SPLIT_RECONCILIATION_QUERY_KEYS.all })
+      if (res.auto_accepted_count > 0) {
+        toast.success('Auto-Accept Complete', {
+          description: res.message,
+        })
+      } else {
+        toast.info('No Matches', {
+          description: 'No pending split candidates qualify under your current limit.',
+        })
+      }
+    },
+    onError: (err) => {
+      toast.error('Auto-Accept Failed', {
+        description: err.message || 'Failed to auto-accept split matches.',
+      })
+    },
+  })
+}
+
+export function useRejectSplitCandidateMutation() {
+  const queryClient = useQueryClient()
+  return useMutation<
+    RejectSplitCandidateResponse,
+    Error,
+    { invoiceId: number; reason?: string }
+  >({
+    mutationFn: ({ invoiceId, reason }) => rejectSplitCandidate(invoiceId, reason),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: SPLIT_RECONCILIATION_QUERY_KEYS.all })
+      toast.success('Split Candidate Rejected', {
+        description: res.message || 'Invoice remains in Exceptions review.',
+      })
+    },
+    onError: (err) => {
+      toast.error('Rejection Failed', {
+        description: err.message || 'Failed to reject split candidate.',
       })
     },
   })

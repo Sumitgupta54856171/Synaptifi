@@ -170,7 +170,7 @@ async def scan_partial_matches(
         invoice_scope = true()
         ledger_scope = true()
 
-    # Fetch active unpaid invoices (pending or in human review)
+    # Fetch active unpaid invoices (pending, human review, or partial payment)
     inv_res = await db.execute(
         select(Invoice)
         .where(
@@ -178,6 +178,7 @@ async def scan_partial_matches(
             Invoice.status.in_([
                 InvoiceStatus.PENDING.value,
                 InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value,
+                InvoiceStatus.PARTIAL_PAYMENT.value,
             ]),
         )
         .order_by(Invoice.due_date.asc(), Invoice.id.desc())
@@ -201,8 +202,8 @@ async def scan_partial_matches(
         already_paid, linked_ids = await get_invoice_already_paid(inv, db)
         remaining_balance = round(float(inv.amount) - already_paid, 2)
 
-        # Track invoices that already have partial payments active
-        if already_paid > 0:
+        # Track invoices that already have partial payments active or flagged
+        if already_paid > 0 or inv.status == InvoiceStatus.PARTIAL_PAYMENT.value:
             active_partial_invoices.append({
                 "invoice_id": inv.id,
                 "invoice_number": inv.invoice_number or f"INV-{inv.id:04d}",
@@ -225,25 +226,56 @@ async def scan_partial_matches(
         vendor_acronym = compute_acronym(vendor_tokens)
         inv_ref = inv.invoice_number or f"INV-{inv.id:04d}"
 
-        # 1. Check if AI reconciliation explicitly flagged a specific Bank Ledger in reasoning/notes or matched_ledger_id
-        explicit_match = re.search(r"Bank Ledger #(\d+)", f"{inv.reasoning or ''} {inv.resolution_notes or ''}")
-        explicit_ledger_id = int(explicit_match.group(1)) if explicit_match else None
-        if not explicit_ledger_id and inv.matched_ledger_id and inv.status == InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value:
-            explicit_ledger_id = inv.matched_ledger_id
+        # 1. Extract all candidate bank ledger IDs from AI reconciliation notes, matched_ledger_ids, or explicit text
+        explicit_ledger_ids: List[int] = []
+        full_text = f"{inv.reasoning or ''} {inv.resolution_notes or ''}"
 
-        if explicit_ledger_id and explicit_ledger_id not in used_ledger_ids:
-            expl_ledger = next((l for l in unmatched_ledgers if l.id == explicit_ledger_id), None)
+        # Check for rejection remarks like "[Partial Match Rejected on ... for TXN #7875"
+        rejected_lids: Set[int] = set()
+        for rm in re.findall(r"Partial Match Rejected.*?#(?:TXN-)?(\d+)", full_text, re.IGNORECASE):
+            rejected_lids.add(int(rm))
+
+        if inv.matched_ledger_ids:
+            try:
+                parsed_ids = json.loads(inv.matched_ledger_ids)
+                if isinstance(parsed_ids, list):
+                    for pid in parsed_ids:
+                        if str(pid).isdigit():
+                            explicit_ledger_ids.append(int(pid))
+            except Exception:
+                pass
+
+        if inv.matched_ledger_id and inv.matched_ledger_id not in explicit_ledger_ids:
+            explicit_ledger_ids.append(inv.matched_ledger_id)
+
+        # Also extract all "#(\d+)" or "Ledger #(\d+)" from reasoning/notes
+        inv_num_digits = set(re.findall(r"\d+", inv_ref))
+        for m in re.findall(r"(?:Ledger\s*#?|TXN-|transaction\s*#?|#)(\d+)", full_text, re.IGNORECASE):
+            lid = int(m)
+            if lid != inv.id and str(lid) not in inv_num_digits and 100 <= lid <= 999999:
+                if lid not in explicit_ledger_ids:
+                    explicit_ledger_ids.append(lid)
+
+        # Filter out rejected IDs
+        explicit_ledger_ids = [lid for lid in explicit_ledger_ids if lid not in rejected_lids]
+
+        found_explicit = False
+        for expl_lid in explicit_ledger_ids:
+            if expl_lid in used_ledger_ids:
+                continue
+            expl_ledger = next((l for l in unmatched_ledgers if l.id == expl_lid), None)
             if not expl_ledger:
-                expl_res = await db.execute(select(BankLedger).where(BankLedger.id == explicit_ledger_id))
+                expl_res = await db.execute(select(BankLedger).where(BankLedger.id == expl_lid))
                 expl_ledger = expl_res.scalar_one_or_none()
 
-            if expl_ledger and expl_ledger.id not in used_ledger_ids:
+            # Must be unmatched or pending confirmation for this invoice
+            if expl_ledger and (not expl_ledger.is_matched or expl_ledger.matched_invoice_id == inv.id):
                 ledger_amt = round(float(expl_ledger.received_amount), 2)
                 new_total_paid = round(already_paid + ledger_amt, 2)
                 new_remaining = max(0.0, round(float(inv.amount) - new_total_paid, 2))
                 is_completion = new_remaining <= 0.01
-                coverage_pct = round((ledger_amt / float(inv.amount)) * 100, 1)
-                total_coverage_pct = round((new_total_paid / float(inv.amount)) * 100, 1)
+                coverage_pct = round((ledger_amt / float(inv.amount)) * 100, 1) if float(inv.amount) > 0 else 0.0
+                total_coverage_pct = round((new_total_paid / float(inv.amount)) * 100, 1) if float(inv.amount) > 0 else 0.0
 
                 candidates.append({
                     "candidate_id": f"PM-{inv.id}-{expl_ledger.id}",
@@ -267,14 +299,17 @@ async def scan_partial_matches(
                     "total_coverage_pct": total_coverage_pct,
                     "is_completion": is_completion,
                     "confidence": 98,
-                    "match_reason": f"AI Flagged Partial Payment: {inv.reasoning or 'Partial match identified by AI reconciliation'}",
+                    "match_reason": f"AI Detected Partial Deposit: {expl_ledger.description or ''} (${ledger_amt:,.2f})",
                 })
                 used_ledger_ids.add(expl_ledger.id)
-                continue
+                found_explicit = True
+
+        if found_explicit:
+            continue
 
         # 2. Evaluate unmatched bank transactions against this invoice
         for ledger in unmatched_ledgers:
-            if ledger.id in used_ledger_ids:
+            if ledger.id in used_ledger_ids or ledger.id in rejected_lids:
                 continue
 
             ledger_amt = round(float(ledger.received_amount), 2)
@@ -291,8 +326,8 @@ async def scan_partial_matches(
             new_total_paid = round(already_paid + ledger_amt, 2)
             new_remaining = max(0.0, round(float(inv.amount) - new_total_paid, 2))
             is_completion = new_remaining <= 0.01
-            coverage_pct = round((ledger_amt / float(inv.amount)) * 100, 1)
-            total_coverage_pct = round((new_total_paid / float(inv.amount)) * 100, 1)
+            coverage_pct = round((ledger_amt / float(inv.amount)) * 100, 1) if float(inv.amount) > 0 else 0.0
+            total_coverage_pct = round((new_total_paid / float(inv.amount)) * 100, 1) if float(inv.amount) > 0 else 0.0
 
             confidence = strength
             if is_completion:
@@ -403,7 +438,7 @@ async def accept_partial_match(
         invoice.resolution_notes = f"{note_prefix} {status_msg} {custom_notes or ''}".strip()
         invoice.reasoning = f"Settled via partial payment tranches: ${new_total_paid:.2f} total."
     else:
-        invoice.status = InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value
+        invoice.status = InvoiceStatus.PARTIAL_PAYMENT.value
         status_msg = f"Paid: ${new_total_paid:.2f} / ${float(invoice.amount):.2f}. Outstanding remainder: ${new_remaining:.2f}."
         invoice.resolution_notes = f"{note_prefix} {status_msg} {custom_notes or ''}".strip()
         invoice.reasoning = f"Partial match accepted. Remainder of ${new_remaining:.2f} pending from {invoice.vendor_name}."
@@ -562,7 +597,7 @@ async def get_partial_matching_stats(
     else:
         invoice_scope = true()
 
-    # All active invoices with partial payments or pending
+    # All active invoices with partial payments, pending, or in review
     res = await db.execute(
         select(Invoice)
         .where(
@@ -570,6 +605,7 @@ async def get_partial_matching_stats(
             Invoice.status.in_([
                 InvoiceStatus.PENDING.value,
                 InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value,
+                InvoiceStatus.PARTIAL_PAYMENT.value,
             ]),
         )
     )
@@ -582,7 +618,7 @@ async def get_partial_matching_stats(
 
     for inv in invoices:
         paid, _ = await get_invoice_already_paid(inv, db)
-        if paid > 0:
+        if paid > 0 or inv.status == InvoiceStatus.PARTIAL_PAYMENT.value:
             partial_invoices_count += 1
             rem = max(0.0, float(inv.amount) - paid)
             total_partially_paid += paid
@@ -594,4 +630,159 @@ async def get_partial_matching_stats(
         "total_partially_paid": round(total_partially_paid, 2),
         "total_remaining_balance": round(total_remaining_balance, 2),
         "total_partial_invoice_amount": round(total_partial_invoice_amount, 2),
+    }
+
+
+async def approve_partial_complete(
+    invoice_id: int,
+    db: AsyncSession,
+    user_id: Optional[int] = None,
+    company_id: Optional[int] = None,
+    notes: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Manually approve an invoice in partial payment status as fully complete / settled."""
+    inv_res = await db.execute(select(Invoice).where(Invoice.id == invoice_id))
+    invoice = inv_res.scalar_one_or_none()
+    if not invoice:
+        fb_res = await db.execute(
+            select(Invoice).where(
+                or_(
+                    Invoice.id == invoice_id,
+                    Invoice.invoice_number == f"INV-{invoice_id}",
+                    Invoice.invoice_number == f"SPLIT-INV-{invoice_id}",
+                    Invoice.invoice_number == str(invoice_id),
+                    Invoice.invoice_number.ilike(f"%{invoice_id}%"),
+                )
+            )
+        )
+        invoice = fb_res.scalar_one_or_none()
+    if not invoice:
+        raise ValueError(f"Invoice #{invoice_id} not found.")
+
+    already_paid, linked_ids = await get_invoice_already_paid(invoice, db)
+    remaining_balance = round(float(invoice.amount) - already_paid, 2)
+    today_str = date.today().isoformat()
+
+    invoice.status = InvoiceStatus.PAID.value
+    invoice.reconciliation_date = date.today()
+
+    shortfall_text = f" (Shortfall / variance of ${remaining_balance:.2f} written off / absorbed)" if remaining_balance > 0 else ""
+    cfo_note = f"Partial payment approved as complete settlement by CFO on {today_str}. Total paid to date: ${already_paid:.2f}{shortfall_text}."
+    if notes:
+        cfo_note += f" Notes: {notes}"
+
+    invoice.resolution_notes = f"{(invoice.resolution_notes or '').strip()} {cfo_note}".strip()
+    invoice.reasoning = f"Manually approved as fully settled by CFO on {today_str}."
+
+    # Complete any pending reminders for this invoice
+    rem_res = await db.execute(
+        select(Reminder).where(
+            Reminder.invoice_id == invoice.id,
+            Reminder.status != "completed",
+        )
+    )
+    for rem in rem_res.scalars().all():
+        rem.status = "completed"
+
+    await db.commit()
+    await db.refresh(invoice)
+
+    return {
+        "status": "success",
+        "invoice_id": invoice.id,
+        "invoice_number": invoice.invoice_number or f"INV-{invoice.id:04d}",
+        "vendor_name": invoice.vendor_name,
+        "status_label": invoice.status,
+        "already_paid": already_paid,
+        "remaining_balance": remaining_balance,
+        "message": f"Invoice #{invoice.invoice_number or invoice.id} ({invoice.vendor_name}) marked as complete payment.",
+    }
+
+
+async def auto_approve_qualified_partials(
+    db: AsyncSession,
+    user: User,
+    company_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Scan and automatically mark active partial invoices as PAID if they meet configured shortfall limits."""
+    user_pct = user.partial_auto_accept_pct
+    user_amt = user.partial_auto_accept_amount
+
+    if user_pct is None and user_amt is None:
+        return {
+            "status": "skipped",
+            "message": "No custom shortfall limit configured. Please set a percent or amount limit first.",
+            "auto_approved_count": 0,
+            "approved_invoices": [],
+        }
+
+    # Fetch active partial invoices
+    scan_result = await scan_partial_matches(db=db, user_id=user.id, company_id=company_id)
+    active_invoices = scan_result.get("active_partial_invoices", [])
+
+    auto_approved = []
+    limit_desc = f"{user_pct}%" if user_pct is not None else f"${user_amt:.2f}"
+
+    for act in active_invoices:
+        inv_id = act["invoice_id"]
+        total_amt = float(act["total_amount"])
+        already_paid = float(act["already_paid"])
+        rem_balance = float(act["remaining_balance"])
+
+        is_qualified = False
+
+        # If already 0.00 or negative (overpaid/exact), always qualify
+        if rem_balance <= 0.01:
+            is_qualified = True
+        elif user_amt is not None and user_amt > 0:
+            if rem_balance <= user_amt:
+                is_qualified = True
+        elif user_pct is not None and user_pct > 0 and total_amt > 0:
+            shortfall_pct = (rem_balance / total_amt) * 100.0
+            if shortfall_pct <= user_pct:
+                is_qualified = True
+
+        if is_qualified:
+            # Settle this invoice
+            inv_res = await db.execute(select(Invoice).where(Invoice.id == inv_id))
+            invoice = inv_res.scalar_one_or_none()
+            if not invoice or invoice.status == InvoiceStatus.PAID.value:
+                continue
+
+            today_str = date.today().isoformat()
+            invoice.status = InvoiceStatus.PAID.value
+            invoice.reconciliation_date = date.today()
+
+            shortfall_text = f" (Shortfall / variance of ${rem_balance:.2f} absorbed under policy)" if rem_balance > 0 else ""
+            auto_note = f"Auto-approved as fully settled under CFO shortfall limit of {limit_desc} on {today_str}. Paid to date: ${already_paid:.2f}{shortfall_text}."
+            invoice.resolution_notes = f"{(invoice.resolution_notes or '').strip()} {auto_note}".strip()
+            invoice.reasoning = f"Auto-reconciled under partial shortfall policy ({limit_desc}) on {today_str}."
+
+            # Complete reminders
+            rem_res = await db.execute(
+                select(Reminder).where(
+                    Reminder.invoice_id == invoice.id,
+                    Reminder.status != "completed",
+                )
+            )
+            for rem in rem_res.scalars().all():
+                rem.status = "completed"
+
+            auto_approved.append({
+                "invoice_id": invoice.id,
+                "invoice_number": invoice.invoice_number or f"INV-{invoice.id:04d}",
+                "vendor_name": invoice.vendor_name,
+                "total_amount": total_amt,
+                "already_paid": already_paid,
+                "remaining_balance": rem_balance,
+            })
+
+    if auto_approved:
+        await db.commit()
+
+    return {
+        "status": "success",
+        "message": f"Successfully auto-approved {len(auto_approved)} partial invoice(s) as complete payment under {limit_desc} threshold.",
+        "auto_approved_count": len(auto_approved),
+        "approved_invoices": auto_approved,
     }

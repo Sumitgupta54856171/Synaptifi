@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import {
   Table,
   TableHeader,
@@ -19,6 +20,7 @@ import {
   Send,
   Loader2,
   Mail,
+  Percent,
 } from 'lucide-react'
 import type { Invoice, InvoiceStatusType } from '../../types'
 import { useLazyLoad } from '../../hooks/useLazyLoad'
@@ -89,6 +91,12 @@ export function getInvoiceStatusBadge(status: InvoiceStatusType) {
       return (
         <Badge variant="outline" className="text-muted-foreground gap-1 font-medium">
           <XCircle className="h-3 w-3" /> Rejected
+        </Badge>
+      )
+    case 'partial_payment':
+      return (
+        <Badge className="bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30 gap-1 font-medium">
+          <Percent className="h-3 w-3" /> Partial Payment
         </Badge>
       )
     default:
@@ -203,6 +211,16 @@ export function InvoiceTable({
                       </Badge>
                       <span className="text-[10px] text-muted-foreground">Awaiting approval</span>
                     </div>
+                  ) : inv.status === 'partial_payment' ? (
+                    <div className="flex flex-col gap-0.5">
+                      <Badge
+                        variant="outline"
+                        className="border-indigo-500/40 text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 text-[10px] font-semibold w-fit"
+                      >
+                        Partial Payment
+                      </Badge>
+                      <span className="text-[10px] text-muted-foreground">Due: {formatDate(inv.due_date)}</span>
+                    </div>
                   ) : inv.status === 'paid' ? (
                     <div className="flex flex-col gap-0.5">
                       <Badge
@@ -242,6 +260,14 @@ export function InvoiceTable({
                   {inv.status === 'paid' ? (
                     <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 gap-1 text-[10px] font-medium">
                       <CheckCircle2 className="h-3 w-3" /> Reconciled
+                    </Badge>
+                  ) : inv.status === 'partial_payment' ? (
+                    <Badge
+                      variant="outline"
+                      className="border-indigo-500/40 text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 gap-1 text-[10px] font-medium"
+                      title="Partial payment identified. Awaiting review or remainder settlement."
+                    >
+                      <Percent className="h-3 w-3 text-indigo-500" /> Partial Active
                     </Badge>
                   ) : inv.status === 'exception_human_review' ? (
                     <Badge
@@ -307,6 +333,19 @@ export function InvoiceTable({
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
                     </Button>
+                    {inv.status === 'partial_payment' && (
+                      <Link to="/partial-matching" state={{ highlightInvoiceId: inv.id }}>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 px-2 text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 gap-1 cursor-pointer"
+                          title="Review Partial Match & Manage Balance"
+                        >
+                          <Percent className="h-3 w-3" />
+                          <span className="hidden sm:inline">Partial Match</span>
+                        </Button>
+                      </Link>
+                    )}
                     {inv.status === 'exception_human_review' && (
                       <Button
                         variant="ghost"

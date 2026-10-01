@@ -13,6 +13,7 @@ Implements the 26 core payment reconciliation and safety rules:
    currency isolation, transaction reuse protection, and identity-first evaluation.
 """
 
+import asyncio
 import itertools
 import json
 import logging
@@ -26,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from models import BankLedger, Invoice, InvoiceStatus
 
 logger = logging.getLogger("autocfo.multi_reconciler")
+from ai_entity_resolver import is_description_for_vendor_ai, resolve_vendors_with_ai, extract_party_from_description
 
 # Corporate suffixes to strip during vendor normalization
 IGNORED_VENDOR_TOKENS = {
@@ -161,19 +163,36 @@ async def find_multi_matches_for_invoices(
     - Transaction reuse protection
     - Ambiguous match detection
     """
-    # 1. Fetch candidate invoices
+    # ── PERFORMANCE GUARDS ────────────────────────────────────────────────────
+    # Without these, 2000+ PENDING invoices × combinations causes event-loop
+    # starvation and makes the entire application unresponsive.
+    MAX_INVOICES_PER_SCAN = 50       # Max invoices evaluated in one request
+    MAX_LEDGER_POOL_PER_INVOICE = 20 # Max candidate ledger entries per invoice
+    MAX_REJECT_POOL = 8              # Pool size for false-combo rejection check
+    MAX_REJECT_K = 4                 # Max k for rejection check (was 6)
+    MAX_ITERS_PER_INVOICE = 500      # Hard iteration budget per invoice
+    # ─────────────────────────────────────────────────────────────────────────
+
+    # 1. Fetch candidate invoices — only EXCEPTION status by default for split matching
+    #    PENDING invoices are too numerous; only scan them if a specific invoice_id is given
     inv_query = select(Invoice).where(
         Invoice.status.in_([
             InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value,
-            InvoiceStatus.PENDING.value,
         ])
     )
+    if invoice_id is not None:
+        # When a specific invoice is requested, also allow PENDING
+        inv_query = select(Invoice).where(
+            Invoice.status.in_([
+                InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value,
+                InvoiceStatus.PENDING.value,
+            ]),
+            Invoice.id == invoice_id,
+        )
     if user_id is not None:
         inv_query = inv_query.where(Invoice.user_id == user_id)
-    if invoice_id is not None:
-        inv_query = inv_query.where(Invoice.id == invoice_id)
 
-    inv_res = await db.execute(inv_query.order_by(Invoice.id.asc()))
+    inv_res = await db.execute(inv_query.order_by(Invoice.id.asc()).limit(MAX_INVOICES_PER_SCAN))
     invoices = list(inv_res.scalars().all())
 
     # 2. Fetch all unmatched bank ledger entries
@@ -213,7 +232,17 @@ async def find_multi_matches_for_invoices(
     three_tx_matches_count = 0
     total_reconciled_amount = 0.0
 
-    for invoice in invoices:
+    # Pre-resolve distinct vendors with AI in one batch
+    distinct_inv_vendors = sorted(list(set(i.vendor_name for i in invoices if i.vendor_name)))
+    distinct_bank_parties = sorted(list(set(extract_party_from_description(l.description) for l in unmatched_ledgers if l.description)))
+    distinct_bank_parties = [p for p in distinct_bank_parties if p and len(p) >= 3]
+    await resolve_vendors_with_ai(distinct_inv_vendors, distinct_bank_parties)
+
+    for inv_idx, invoice in enumerate(invoices):
+        # Yield to event loop every 5 invoices so the server stays responsive
+        if inv_idx % 5 == 0:
+            await asyncio.sleep(0)
+
         inv_amt = round(float(invoice.amount), 2)
         vendor_name = invoice.vendor_name.strip()
         normalized_vendor = normalize_vendor_name(vendor_name)
@@ -231,34 +260,42 @@ async def find_multi_matches_for_invoices(
         window_start = inv_created - timedelta(days=14)
         window_end = inv_due + timedelta(days=45)
 
-        # Candidate ledger entries pool:
+        # Candidate ledger entries pool (capped to MAX_LEDGER_POOL_PER_INVOICE):
         # 1) Must not be already assigned
         # 2) Amount strictly less than invoice amount (split tranches)
-        pool = [
-            l for l in unmatched_ledgers
-            if l.id not in used_ledger_ids_globally and round(float(l.received_amount), 2) < inv_amt
-        ]
-
-        if len(pool) < 2:
-            continue
-
-        # Filter strictly by vendor identity and/or matching invoice reference
+        # Filter strictly by vendor identity and/or matching invoice reference (enhanced with AI entity resolution)
         # RULE 5: NEVER combine transactions belonging to different vendors
         eligible_ledgers: List[Tuple[BankLedger, int, Dict[str, bool]]] = []
-        for l in pool:
+        for l in unmatched_ledgers:
+            if l.id in used_ledger_ids_globally:
+                continue
+            if round(float(l.received_amount), 2) >= inv_amt:
+                continue
             is_rel, strength, ev = is_transaction_relevant(
                 l, vendor_tokens, vendor_acronym, normalized_vendor, inv_ref
             )
+            if not is_rel:
+                # Check AI Entity Resolution dynamically
+                if await is_description_for_vendor_ai(vendor_name, l.description or ""):
+                    is_rel = True
+                    strength = 3
+                    ev["vendor_match"] = True
             if is_rel:
                 eligible_ledgers.append((l, strength, ev))
+                if len(eligible_ledgers) >= MAX_LEDGER_POOL_PER_INVOICE:
+                    break
 
         candidate_pool = [item[0] for item in eligible_ledgers]
+        pool = candidate_pool
+
+        if len(candidate_pool) < 2:
+            continue
 
         # Check for potential mathematical combinations outside the vendor pool to explicitly
         # catch, audit, and log REJECTED_CANDIDATE events (Section 20 & 25)
-        # Verify that we prevent false amount-only matches:
-        all_pool_sorted = sorted(pool, key=lambda x: float(x.received_amount), reverse=True)[:10]
-        for k in range(2, min(6, len(all_pool_sorted) + 1)):
+        # Capped to MAX_REJECT_POOL and MAX_REJECT_K to prevent explosion
+        all_pool_sorted = sorted(pool, key=lambda x: float(x.received_amount), reverse=True)[:MAX_REJECT_POOL]
+        for k in range(2, min(MAX_REJECT_K, len(all_pool_sorted) + 1)):
             for false_combo in itertools.combinations(all_pool_sorted, k):
                 if round(sum(float(c.received_amount) for c in false_combo), 2) == inv_amt:
                     # Check if false_combo has conflicting vendors
@@ -288,14 +325,20 @@ async def find_multi_matches_for_invoices(
         if len(candidate_pool) < 2:
             continue
 
-        # Sort candidate pool descending by amount
-        candidate_pool = sorted(candidate_pool, key=lambda x: float(x.received_amount), reverse=True)
+        # Sort candidate pool descending by amount, cap to prevent explosion
+        candidate_pool = sorted(candidate_pool, key=lambda x: float(x.received_amount), reverse=True)[:10]
         max_k = min(max_combination_size, len(candidate_pool))
 
         valid_combinations: List[Dict[str, Any]] = []
+        iter_budget = MAX_ITERS_PER_INVOICE  # Hard cap on iterations per invoice
 
         for k in range(2, max_k + 1):
+            if iter_budget <= 0:
+                break
             for combo in itertools.combinations(candidate_pool, k):
+                iter_budget -= 1
+                if iter_budget <= 0:
+                    break
                 combo_sum = round(sum(float(c.received_amount) for c in combo), 2)
                 diff = round(inv_amt - combo_sum, 2)
 
@@ -583,15 +626,26 @@ async def apply_multi_match(
         if l.is_matched:
             raise ValueError(f"Bank ledger transaction #{l.id} is already matched to another invoice.")
 
-    # 3. Sum check
+    # 3. Sum & difference check
     total_received = round(sum(float(l.received_amount) for l in ledgers), 2)
     inv_amt = round(float(invoice.amount), 2)
-    diff = round(inv_amt - total_received, 2)
+    diff = round(inv_amt - total_received, 2)  # positive = shortfall, negative = exceed/overpayment
 
-    if diff < 0.0 or diff > 50.0:
+    # Tolerance rule:
+    # - If underpaid (shortfall > 0): allow up to $100 shortfall (or standard fee bounds)
+    # - If overpaid (diff < 0, ledger sum exceeds invoice): allow human CFO approval for overpayment
+    #   up to 15% or $500, or if explicitly approved by human reviewer.
+    is_human_approved = bool(notes and notes.strip())
+    max_exceed_allowed = max(inv_amt * 0.15, 500.0)
+
+    if diff < 0.0 and abs(diff) > max_exceed_allowed and not is_human_approved:
+        raise ValueError(
+            f"Combined transaction sum (${total_received:,.2f}) exceeds invoice amount (${inv_amt:,.2f}) by ${abs(diff):,.2f}, which exceeds standard limits. Human review required."
+        )
+    elif diff > 150.0 and not is_human_approved:
         raise ValueError(
             f"Combined transaction sum (${total_received:,.2f}) does not match "
-            f"invoice amount (${inv_amt:,.2f}). Difference: ${diff:,.2f} exceeds tolerance."
+            f"invoice amount (${inv_amt:,.2f}). Shortfall: ${diff:,.2f} exceeds tolerance."
         )
 
     # 4. Mark all bank ledger entries as matched
@@ -615,6 +669,26 @@ async def apply_multi_match(
 
     invoice.resolution_notes = audit_notes
     invoice.reasoning = audit_notes
+
+    # Record vendor transaction association history upon human CFO approval (used in Phase 2 & 4)
+    try:
+        from ai_entity_resolver import extract_party_from_description
+        from models import VendorAssociationHistory
+        for l in ledgers:
+            party = extract_party_from_description(l.description or "")
+            if party and party.upper() != invoice.vendor_name.upper():
+                assoc = VendorAssociationHistory(
+                    vendor_name=invoice.vendor_name.strip(),
+                    bank_party_name=party.strip(),
+                    verified_by_user_id=user_id,
+                    source_invoice_id=invoice.id,
+                    notes=notes or "Approved via CFO Split Match Review",
+                    user_id=user_id,
+                    company_id=invoice.company_id,
+                )
+                db.add(assoc)
+    except Exception as e:
+        logger.warning("Could not record vendor association history: %s", e)
 
     await db.commit()
     await db.refresh(invoice)

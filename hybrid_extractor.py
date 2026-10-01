@@ -37,7 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from database import DATABASE_URL
-from models import Invoice, InvoiceStatus
+from models import Invoice, InvoiceStatus, InvoiceTax
 
 load_dotenv()
 logger = logging.getLogger("autocfo.hybrid_extractor")
@@ -60,6 +60,12 @@ class ExtractedInvoiceItem(BaseModel):
     po_number: Optional[str] = Field(default=None, description="Purchase order or reference number")
     routing_method: str = Field(default="text", description="Route used: 'text' or 'vision'")
     confidence_score: float = Field(default=1.0, description="Extraction confidence (0.0 to 1.0)")
+    # Tax fields
+    tax_applied: bool = Field(default=False, description="Whether tax was detected on this invoice")
+    subtotal: Optional[float] = Field(default=None, description="Invoice subtotal before tax")
+    tax_amount: Optional[float] = Field(default=None, description="Extracted tax amount")
+    tax_type: Optional[str] = Field(default="GST", description="Tax type: GST, VAT, Sales Tax")
+    tax_rate: Optional[float] = Field(default=0.0, description="Tax rate percentage")
 
 
 class BulkInvoiceResponse(BaseModel):
@@ -211,6 +217,55 @@ def fallback_regex_extractor(text: str, page_num: int, filename: str) -> Extract
     if date_line_match:
         extracted_date = normalize_date_str(date_line_match.group(1).strip())
 
+    # Extract tax information via regex
+    _tax_applied = False
+    _subtotal = None
+    _tax_amt = None
+    _tax_rate = 0.0
+    _tax_type = "GST"
+    tax_matches = re.findall(
+        r"(?:tax|gst|vat|igst|cgst|sgst|sales\s*tax)\s*(?:\(?\s*(\d+(?:\.\d+)?)\s*%?\s*\)?)?\s*[:$]?\s*(?:rs\.?|\$)?\s*(\d{1,9}(?:,\d{3})*(?:\.\d{2})?)",
+        text,
+        re.IGNORECASE,
+    )
+    if tax_matches:
+        try:
+            matched_rate_str, matched_tax_str = tax_matches[-1]
+            t_amt = float(matched_tax_str.replace(",", ""))
+            if t_amt > 0:
+                _tax_amt = t_amt
+                _tax_applied = True
+                if matched_rate_str:
+                    _tax_rate = float(matched_rate_str)
+        except (ValueError, IndexError):
+            pass
+
+    subtotal_match = re.search(
+        r"(?:sub\s*total|net\s*amount)\s*[:$]?\s*(?:rs\.?|\$)?\s*(\d{1,9}(?:,\d{3})*(?:\.\d{2})?)",
+        text,
+        re.IGNORECASE,
+    )
+    if subtotal_match:
+        try:
+            _subtotal = float(subtotal_match.group(1).replace(",", ""))
+            if _subtotal > 0 and amount > _subtotal:
+                _tax_applied = True
+                if _tax_amt is None:
+                    _tax_amt = round(amount - _subtotal, 2)
+        except ValueError:
+            pass
+
+    if "vat" in text.lower():
+        _tax_type = "VAT"
+    elif "sales tax" in text.lower():
+        _tax_type = "Sales Tax"
+
+    if _tax_applied:
+        if _subtotal is None and _tax_amt is not None:
+            _subtotal = round(amount - _tax_amt, 2)
+        if _subtotal and _subtotal > 0 and _tax_amt and _tax_rate <= 0:
+            _tax_rate = round((_tax_amt / _subtotal) * 100, 1)
+
     return ExtractedInvoiceItem(
         page_number=page_num,
         vendor_name=vendor,
@@ -220,6 +275,11 @@ def fallback_regex_extractor(text: str, page_num: int, filename: str) -> Extract
         invoice_number=inv_num,
         routing_method="text-regex-fallback",
         confidence_score=0.7,
+        tax_applied=_tax_applied,
+        subtotal=_subtotal,
+        tax_amount=_tax_amt,
+        tax_type=_tax_type if _tax_applied else "GST",
+        tax_rate=_tax_rate,
     )
 
 
@@ -240,6 +300,11 @@ class _LLMInvoiceOutput(BaseModel):
     description: Optional[str] = Field(default=None, description="Line-item description or service description")
     service_period: Optional[str] = Field(default=None, description="Service or billing period if stated")
     po_number: Optional[str] = Field(default=None, description="Purchase order or reference number")
+    # Tax fields
+    subtotal: Optional[float] = Field(default=None, description="Subtotal amount before tax, if present on invoice")
+    tax_amount: Optional[float] = Field(default=None, description="Tax amount (GST, VAT, Sales Tax), if present on invoice")
+    tax_rate: Optional[float] = Field(default=None, description="Tax rate percentage (e.g. 18.0 for 18%), if present on invoice")
+    tax_type: Optional[str] = Field(default=None, description="Tax category: GST, VAT, Sales Tax, CGST, SGST, IGST, etc.")
 
 
 # ---------------------------------------------------------------------------
@@ -261,7 +326,10 @@ async def process_text_page(
         system_instruction = (
             "You are an enterprise CFO auditor for SynaptiFi.\n"
             "Extract: vendor_name, total amount (numeric float), exact invoice_date (YYYY-MM-DD), "
-            "invoice_number, currency, customer_name, description, service_period, and po_number.\n"
+            "invoice_number, currency, customer_name, description, service_period, po_number, "
+            "subtotal (amount before tax), tax_amount, tax_rate (percentage number like 18.0), and tax_type (GST/VAT/Sales Tax).\n"
+            "If the invoice has a line showing Subtotal/Net Amount and Tax/GST/VAT separately, extract them.\n"
+            "If no tax information is present, leave subtotal, tax_amount, tax_rate, and tax_type as null.\n"
             "CRITICAL DATE RULE: Preserve the invoice date EXACTLY as printed in the document. "
             "DO NOT add 30 days, DO NOT calculate Net 30, and DO NOT convert September to October! "
             "If the text says '13 Sep 2026', invoice_date MUST be '2026-09-13'. Always return valid JSON."
@@ -296,6 +364,20 @@ async def process_text_page(
 
             if parsed:
                 clean_date = normalize_date_str(parsed.invoice_date)
+                # Compute tax fields
+                _tax_applied = bool(parsed.tax_amount or parsed.subtotal or parsed.tax_rate)
+                _subtotal = parsed.subtotal
+                _tax_amt = parsed.tax_amount
+                _tax_rate = parsed.tax_rate or 0.0
+                _tax_type = parsed.tax_type or "GST"
+                # Derive missing tax values if partial data present
+                if _tax_applied:
+                    if _subtotal is None and _tax_amt is not None:
+                        _subtotal = round(parsed.amount - _tax_amt, 2)
+                    if _tax_amt is None and _subtotal is not None:
+                        _tax_amt = round(parsed.amount - _subtotal, 2)
+                    if _subtotal and _subtotal > 0 and _tax_amt and _tax_rate <= 0:
+                        _tax_rate = round((_tax_amt / _subtotal) * 100, 1)
                 return ExtractedInvoiceItem(
                     page_number=page_num,
                     vendor_name=parsed.vendor_name.strip() if parsed.vendor_name else "Unknown Vendor",
@@ -310,6 +392,11 @@ async def process_text_page(
                     po_number=parsed.po_number,
                     routing_method="text",
                     confidence_score=0.98,
+                    tax_applied=_tax_applied,
+                    subtotal=_subtotal,
+                    tax_amount=_tax_amt,
+                    tax_type=_tax_type if _tax_applied else "GST",
+                    tax_rate=_tax_rate,
                 )
         except Exception as err:
             logger.warning(
@@ -337,8 +424,12 @@ async def process_vision_page(
         model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite").strip()
         system_instruction = (
             "You are an enterprise CFO auditor for SynaptiFi.\n"
-            "Extract: vendor_name, total amount due, and exact printed invoice_date (YYYY-MM-DD) "
+            "Extract: vendor_name, total amount due, exact printed invoice_date (YYYY-MM-DD), "
+            "invoice_number, currency, customer_name, description, service_period, po_number, "
+            "subtotal (amount before tax), tax_amount, tax_rate (percentage number like 18.0), and tax_type (GST/VAT/Sales Tax) "
             "from this scanned invoice image (Page " + str(page_num) + ").\n"
+            "If the invoice shows Subtotal/Net Amount and Tax/GST/VAT separately, extract them.\n"
+            "If no tax information is present, leave subtotal, tax_amount, tax_rate, and tax_type as null.\n"
             "CRITICAL: Preserve the printed invoice date exactly (e.g. September remains 09, never shift to October!)."
         )
         prompt = f"Extract all invoice fields from Page {page_num} image."
@@ -373,6 +464,19 @@ async def process_vision_page(
 
             if parsed:
                 clean_date = normalize_date_str(parsed.invoice_date)
+                # Compute tax fields
+                _tax_applied = bool(parsed.tax_amount or parsed.subtotal or parsed.tax_rate)
+                _subtotal = parsed.subtotal
+                _tax_amt = parsed.tax_amount
+                _tax_rate = parsed.tax_rate or 0.0
+                _tax_type = parsed.tax_type or "GST"
+                if _tax_applied:
+                    if _subtotal is None and _tax_amt is not None:
+                        _subtotal = round(parsed.amount - _tax_amt, 2)
+                    if _tax_amt is None and _subtotal is not None:
+                        _tax_amt = round(parsed.amount - _subtotal, 2)
+                    if _subtotal and _subtotal > 0 and _tax_amt and _tax_rate <= 0:
+                        _tax_rate = round((_tax_amt / _subtotal) * 100, 1)
                 return ExtractedInvoiceItem(
                     page_number=page_num,
                     vendor_name=parsed.vendor_name.strip() if parsed.vendor_name else "Scanned Vendor",
@@ -387,6 +491,11 @@ async def process_vision_page(
                     po_number=parsed.po_number,
                     routing_method="vision",
                     confidence_score=0.95,
+                    tax_applied=_tax_applied,
+                    subtotal=_subtotal,
+                    tax_amount=_tax_amt,
+                    tax_type=_tax_type if _tax_applied else "GST",
+                    tax_rate=_tax_rate,
                 )
         except Exception as err:
             logger.warning(
@@ -588,8 +697,26 @@ async def save_invoices_to_db(
                     due_date=parsed_date,
                     status=InvoiceStatus.PENDING.value,
                     reasoning=f"Extracted via Hybrid Router ({route_label}){inv_num_text} (Page {item.page_number}) from '{filename}'.",
+                    tax_applied=bool(item.tax_applied),
                 )
                 session.add(new_inv)
+                await session.flush()  # Need the id for InvoiceTax FK
+
+                # Persist tax breakdown if tax data was extracted
+                if item.tax_applied and (item.subtotal is not None or item.tax_amount is not None):
+                    sub = round(float(item.subtotal if item.subtotal is not None else (item.amount - (item.tax_amount or 0.0))), 2)
+                    tax_amt = round(float(item.tax_amount if item.tax_amount is not None else (item.amount - sub)), 2)
+                    rate = round(float(item.tax_rate if item.tax_rate else ((tax_amt / max(1.0, sub)) * 100)), 1)
+                    tax_entry = InvoiceTax(
+                        invoice_id=new_inv.id,
+                        subtotal=sub,
+                        tax_amount=tax_amt,
+                        total=round(float(item.amount), 2),
+                        tax_type=item.tax_type or "GST",
+                        tax_rate=rate,
+                    )
+                    session.add(tax_entry)
+
                 saved_count += 1
 
             await session.commit()

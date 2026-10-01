@@ -1,0 +1,101 @@
+invoice_id,vendor_name,invoice_date,due_date,amount,vendor_email,notes
+3457/26-27,Office Supplies Co,2026-06-26,2026-08-10,217697.81,billing@officesuppliesco.com,Consulting services - Q2
+INV-2026-77234,Snowflake Inc,2026-06-30,2026-08-14,37794.91,billing@snowflakeinc.com,Monthly subscription
+INV-2026-71339,Slack Technologies,2026-07-01,2026-07-16,147623.81,billing@slacktechnologies.com,Annual license renewal
+ASIPL/INV/88609,Adobe Systems,2026-06-11,2026-07-11,81270.65,billing@adobesystems.com,
+INV-2026-83635,Notion Labs,2026-07-16,2026-08-30,91361.55,billing@notionlabs.com,Monthly subscription
+SFI-836861,Salesforce,2026-06-02,2026-06-17,152951.64,billing@salesforce.com,Implementation services
+INV-2026-13421,Deel HR,2026-07-25,2026-08-24,68914.66,billing@deelhr.com,AMC & support charges
+INV-2026-57682,Snowflake Inc,2026-08-29,2026-09-13,171019.63,billing@snowflakeinc.com,
+AISPL/887476/26-27,AWS,2026-08-13,2026-09-27,55807.06,billing@aws.com,
+INV-2026-22133,HubSpot,2026-08-23,2026-09-22,203790.26,billing@hubspot.com,
+INV-2026-48245,Zoom Communications,2026-09-03,2026-09-18,216317.09,billing@zoomcommunications.com,
+INV-2026-90334,Datadog APM,2026-08-12,2026-09-11,148913.05,billing@datadogapm.com,
+INV-2026-43598,Notion Labs,2026-09-06,2026-09-21,50429.68,billing@notionlabs.com,Implementation services
+7454/26-27,Office Supplies Co,2026-07-16,2026-08-30,135061.46,billing@officesuppliesco.com,Usage-based billing
+INV-2026-61198,Datadog APM,2026-06-18,2026-07-18,115281.19,billing@datadogapm.com,
+INV-2026-86981,Zoom Communications,2026-06-13,2026-07-13,78573.50,billing@zoomcommunications.com,Implementation services
+INV-2026-45662,Twilio Inc,2026-08-14,2026-09-13,187394.45,billing@twilioinc.com,Usage-based billing
+INV-2026-87676,Zoom Communications,2026-08-01,2026-09-15,116061.47,billing@zoomcommunications.com,Monthly subscription
+INV-2026-62671,Snowflake Inc,2026-06-27,2026-07-27,155398.61,billing@snowflakeinc.com,Consulting services - Q2
+INV-2026-93750,Slack Technologies,2026-06-24,2026-07-24,151199.98,billing@slacktechnologies.com,Consulting services - Q2
+INV-2026-59458,Zendesk,2026-08-10,2026-08-25,107287.88,billing@zendesk.com,
+7080/26-27,Marketing Agency X,2026-06-28,2026-07-28,90679.27,billing@marketingagencyx.com,
+INV-2026-51112,GitHub Inc,2026-06-24,2026-07-24,188418.53,billing@githubinc.com,Software license fee
+INV-2026-18638,Dropbox Business,2026-08-27,2026-09-11,137049.12,billing@dropboxbusiness.com,AMC & support charges
+ASIPL/INV/84555,Adobe Systems,2026-06-14,2026-06-29,120605.92,billing@adobesystems.com,
+INV-2026-40729,Dropbox Business,2026-07-21,2026-09-04,226779.71,billing@dropboxbusiness.com,Implementation services
+INV-2026-36596,Deel HR,2026-09-01,2026-09-16,52365.48,billing@deelhr.com,
+GCI-4574121,Google Cloud,2026-08-29,2026-09-13,252643.42,billing@googlecloud.com,
+6007/26-27,Office Supplies Co,2026-08-05,2026-08-20,258578.71,billing@officesuppliesco.com,Implementation services
+AISPL/453485/26-27,AWS,2026-06-13,2026-07-13,265915.08,billing@aws.com,Software license fee
+INV-2026-68535,Okta Security,2026-06-26,2026-08-10,191336.95,billing@oktasecurity.com,Platform usage charges
+INV-2026-72765,Notion Labs,2026-07-29,2026-08-13,183694.07,billing@notionlabs.com,Platform usage charges
+INV-2026-45358,GitHub Inc,2026-08-01,2026-09-15,156255.13,billing@githubinc.com,
+INV-2026-22324,Rippling,2026-08-19,2026-10-03,147555.80,billing@rippling.com,AMC & support charges
+4367/26-27,Marketing Agency X,2026-07-24,2026-09-07,113908.76,billing@marketingagencyx.com,
+INV-2026-68882,Zoom Communications,2026-06-01,2026-07-01,266561.09,billing@zoomcommunications.com,Usage-based billing
+INV-2026-28313,Dropbox Business,2026-07-15,2026-08-14,286019.79,billing@dropboxbusiness.com,Consulting services - Q2
+INV-2026-59706,Figma Inc,2026-08-23,2026-10-07,157191.96,billing@figmainc.com,Monthly subscription
+INV-2026-75167,Cloudflare,2026-08-03,2026-09-17,214661.03,billing@cloudflare.com,Platform usage charges
+INV-2026-15223,Figma Inc,2026-07-06,2026-08-20,100342.96,billing@figmainc.com,
+INV-2026-33171,Datadog APM,2026-07-01,2026-08-15,231612.20,billing@datadogapm.com,Consulting services - Q2
+FW-949779,Freshworks,2026-09-05,2026-10-05,198132.91,billing@freshworks.com,AMC & support charges
+INV-2026-46921,Okta Security,2026-07-25,2026-08-09,129686.60,billing@oktasecurity.com,
+INV-2026-66455,Rippling,2026-07-08,2026-08-07,352909.36,billing@rippling.com,Implementation services
+INV-2026-89380,Atlassian,2026-07-09,2026-08-23,162189.04,billing@atlassian.com,
+INV-2026-40914,Twilio Inc,2026-08-05,2026-08-20,328807.60,billing@twilioinc.com,Platform usage charges
+INV-2026-77513,Okta Security,2026-08-05,2026-09-19,277061.48,billing@oktasecurity.com,Cloud infrastructure usage
+INV-2026-62501,Dropbox Business,2026-06-17,2026-07-02,94176.12,billing@dropboxbusiness.com,Software license fee
+GCI-4649869,Google Cloud,2026-06-03,2026-07-18,108088.23,billing@googlecloud.com,
+INV-2026-52604,Datadog APM,2026-09-01,2026-10-01,137400.91,billing@datadogapm.com,Implementation services
+INV-2026-69682,Linode,2026-08-23,2026-10-07,43186.40,billing@linode.com,Consulting services - Q2
+INV-2026-97282,Atlassian,2026-06-19,2026-08-03,109348.38,billing@atlassian.com,Consulting services - Q2
+INV-2026-60032,Notion Labs,2026-07-04,2026-08-18,90883.70,billing@notionlabs.com,Cloud infrastructure usage
+INV-2026-48412,GitHub Inc,2026-07-11,2026-08-25,70258.40,billing@githubinc.com,Cloud infrastructure usage
+INV-2026-96838,Dropbox Business,2026-06-29,2026-08-13,135104.85,billing@dropboxbusiness.com,
+INV-2026-17133,Datadog APM,2026-06-23,2026-07-08,97682.24,billing@datadogapm.com,Professional services
+INV-2026-40194,Twilio Inc,2026-06-10,2026-06-25,139082.60,billing@twilioinc.com,Consulting services - Q2
+6889/26-27,Office Supplies Co,2026-09-01,2026-10-01,41348.54,billing@officesuppliesco.com,Implementation services
+INV-2026-16492,Stripe Payments,2026-08-22,2026-09-06,89090.80,billing@stripepayments.com,Usage-based billing
+INV-2026-39230,Okta Security,2026-08-23,2026-10-07,48482.54,billing@oktasecurity.com,Consulting services - Q2
+INV-2026-94215,Snowflake Inc,2026-09-02,2026-09-17,154545.53,billing@snowflakeinc.com,Implementation services
+INV-2026-64290,Deel HR,2026-06-17,2026-08-01,57841.32,billing@deelhr.com,Annual license renewal
+INV-2026-15348,Slack Technologies,2026-09-06,2026-10-21,141807.51,billing@slacktechnologies.com,AMC & support charges
+INV-2026-46473,Dropbox Business,2026-08-11,2026-08-26,79003.18,billing@dropboxbusiness.com,Annual license renewal
+INV-2026-56335,Snowflake Inc,2026-06-07,2026-07-07,77700.19,billing@snowflakeinc.com,AMC & support charges
+INV-2026-29330,Datadog APM,2026-06-24,2026-07-24,114301.37,billing@datadogapm.com,AMC & support charges
+INV-2026-72907,HubSpot,2026-07-17,2026-08-01,140246.12,billing@hubspot.com,AMC & support charges
+INV-2026-41276,Dropbox Business,2026-08-06,2026-09-20,72001.35,billing@dropboxbusiness.com,AMC & support charges
+GCI-1461714,Google Cloud,2026-08-11,2026-09-10,38943.71,billing@googlecloud.com,
+INV-2026-32017,Twilio Inc,2026-07-14,2026-08-28,78248.77,billing@twilioinc.com,Software license fee
+GCI-1751328,Google Cloud,2026-06-27,2026-08-11,51549.13,billing@googlecloud.com,
+INV-2026-40067,Twilio Inc,2026-08-31,2026-10-15,83901.35,billing@twilioinc.com,
+INV-2026-87527,Dropbox Business,2026-09-05,2026-10-05,43728.88,billing@dropboxbusiness.com,Consulting services - Q2
+INV-2026-69404,HubSpot,2026-08-29,2026-09-13,5686.88,billing@hubspot.com,Cloud infrastructure usage
+4286/26-27,Office Supplies Co,2026-07-28,2026-08-12,35421.63,billing@officesuppliesco.com,
+INV-2026-22097,Snowflake Inc,2026-07-16,2026-08-30,39714.51,billing@snowflakeinc.com,Usage-based billing
+INV-2026-44364,Snowflake Inc,2026-07-19,2026-08-18,74571.26,billing@snowflakeinc.com,Usage-based billing
+FW-931728,Freshworks,2026-08-22,2026-10-06,3658.32,billing@freshworks.com,Professional services
+2377/26-27,Acme Hardware,2026-08-17,2026-09-01,12697.92,billing@acmehardware.com,
+INV-2026-93633,Zoom Communications,2026-08-16,2026-08-31,24695.09,billing@zoomcommunications.com,Consulting services - Q2
+INV-2026-81043,Linode,2026-07-06,2026-08-05,79961.65,billing@linode.com,
+INV-2026-42681,Dropbox Business,2026-08-20,2026-10-04,36772.01,billing@dropboxbusiness.com,
+2169/26-27,Acme Hardware,2026-08-24,2026-10-08,53221.28,billing@acmehardware.com,
+GCI-8103075,Google Cloud,2026-07-30,2026-08-14,40741.92,billing@googlecloud.com,Annual license renewal
+INV-2026-85509,HubSpot,2026-06-23,2026-07-08,82928.80,billing@hubspot.com,Cloud infrastructure usage
+INV-2026-82543,Zoom Communications,2026-06-16,2026-07-01,65602.88,billing@zoomcommunications.com,
+INV-2026-38653,Figma Inc,2026-08-11,2026-09-25,51664.33,billing@figmainc.com,Software license fee
+INV-2026-23779,Stripe Payments,2026-07-21,2026-08-05,30464.78,billing@stripepayments.com,Consulting services - Q2
+INV-2026-55591,Rippling,2026-09-07,2026-10-22,60353.22,billing@rippling.com,
+INV-2026-20147,Stripe Payments,2026-06-24,2026-07-09,32626.77,billing@stripepayments.com,Professional services
+INV-2026-81460,Linode,2026-06-01,2026-07-16,19112.94,billing@linode.com,Software license fee
+INV-2026-45442,Snowflake Inc,2026-07-02,2026-08-01,8618.68,billing@snowflakeinc.com,
+INV-2026-73069,HubSpot,2026-07-25,2026-08-09,49707.98,billing@hubspot.com,Implementation services
+SFI-674492,Salesforce,2026-08-02,2026-09-01,28496.40,billing@salesforce.com,
+5722/26-27,TechCorp India,2026-08-08,2026-08-23,75314.32,billing@techcorpindia.com,Usage-based billing
+2829/26-27,Marketing Agency X,2026-08-11,2026-09-10,51476.49,billing@marketingagencyx.com,Monthly subscription
+INV-2026-79759,Snowflake Inc,2026-07-30,2026-08-29,74178.88,billing@snowflakeinc.com,Software license fee
+INV-2026-88570,Twilio Inc,2026-06-07,2026-07-22,42662.94,billing@twilioinc.com,Consulting services - Q2
+INV-2026-88706,Snowflake Inc,2026-06-30,2026-07-15,40778.08,billing@snowflakeinc.com,
+4263/26-27,Office Supplies Co,2026-06-01,2026-07-01,86178.97,billing@officesuppliesco.com,Monthly subscription

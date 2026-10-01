@@ -11,7 +11,7 @@ import {
 } from '@/components/ui/table'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Send } from 'lucide-react'
+import { Send, CheckCircle, Loader2 } from 'lucide-react'
 import type { ActivePartialInvoice } from '../../types'
 
 function formatCurrency(val: number) {
@@ -33,13 +33,17 @@ function formatDate(dateStr: string) {
 interface ActivePartialInvoicesTableProps {
   invoices: ActivePartialInvoice[]
   highlightId?: number
+  approvingInvoiceId?: number | null
   onSendNotice: (inv: { id: number; number: string; vendor: string; remaining: number }) => void
+  onApproveComplete?: (invoiceId: number) => void
 }
 
 export function ActivePartialInvoicesTable({
   invoices,
   highlightId,
+  approvingInvoiceId,
   onSendNotice,
+  onApproveComplete,
 }: ActivePartialInvoicesTableProps) {
   return (
     <div className="space-y-4 pt-4" id="active-partial-invoices">
@@ -135,22 +139,41 @@ export function ActivePartialInvoicesTable({
                       </Badge>
                     </TableCell>
                     <TableCell className="text-right">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() =>
-                          onSendNotice({
-                            id: inv.invoice_id,
-                            number: inv.invoice_number,
-                            vendor: inv.vendor_name,
-                            remaining: inv.remaining_balance,
-                          })
-                        }
-                        className="h-7 px-2.5 text-xs gap-1 border-border hover:bg-teal-50 dark:hover:bg-teal-950/30 text-teal-700 dark:text-teal-300"
-                      >
-                        <Send className="h-3 w-3" />
-                        Send Reminder
-                      </Button>
+                      <div className="flex items-center justify-end gap-1.5">
+                        {onApproveComplete && (
+                          <Button
+                            variant="default"
+                            size="sm"
+                            disabled={approvingInvoiceId === inv.invoice_id}
+                            onClick={() => onApproveComplete(inv.invoice_id)}
+                            className="h-7 px-2.5 text-xs gap-1 bg-emerald-600 hover:bg-emerald-700 text-white font-medium shadow-xs"
+                            title="Manually approve this partial payment as complete settlement (status: paid)"
+                          >
+                            {approvingInvoiceId === inv.invoice_id ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <CheckCircle className="h-3 w-3" />
+                            )}
+                            {inv.remaining_balance <= 0.01 ? 'Settle Full' : 'Approve Complete'}
+                          </Button>
+                        )}
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() =>
+                            onSendNotice({
+                              id: inv.invoice_id,
+                              number: inv.invoice_number,
+                              vendor: inv.vendor_name,
+                              remaining: inv.remaining_balance,
+                            })
+                          }
+                          className="h-7 px-2.5 text-xs gap-1 border-border hover:bg-teal-50 dark:hover:bg-teal-950/30 text-teal-700 dark:text-teal-300"
+                        >
+                          <Send className="h-3 w-3" />
+                          Send Reminder
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 )

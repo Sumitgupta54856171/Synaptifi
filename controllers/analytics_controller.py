@@ -93,8 +93,9 @@ async def get_dashboard_stats(
     paid_count, _ = status_map.get(InvoiceStatus.PAID.value, (0, 0.0))
     exception_count, _ = status_map.get(InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value, (0, 0.0))
     rejected_count, _ = status_map.get(InvoiceStatus.REJECTED.value, (0, 0.0))
+    partial_payment_count, _ = status_map.get(InvoiceStatus.PARTIAL_PAYMENT.value, (0, 0.0))
 
-    total_invoices = pending_count + paid_count + exception_count + rejected_count
+    total_invoices = pending_count + paid_count + exception_count + rejected_count + partial_payment_count
     total_invoice_amt = sum(amount for _, amount in status_map.values())
 
     # Bank ledger total received for this user

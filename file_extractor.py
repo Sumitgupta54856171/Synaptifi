@@ -364,6 +364,11 @@ class CSVSchemaMapping(BaseModel):
     invoice_num_col_idx: int = Field(default=-1)
     description_col_idx: int = Field(default=-1)
     data_start_row_idx: int = Field(default=1)
+    # Tax columns
+    subtotal_col_idx: int = Field(default=-1, description="Column index for subtotal / net amount before tax")
+    tax_amount_col_idx: int = Field(default=-1, description="Column index for tax amount (GST/VAT/Tax)")
+    tax_rate_col_idx: int = Field(default=-1, description="Column index for tax rate percentage")
+    tax_type_col_idx: int = Field(default=-1, description="Column index for tax type label (GST/VAT/etc.)")
 
 
 def clean_amount_value(val: Any) -> float:
@@ -552,6 +557,55 @@ def _heuristic_column_mapping(
             if desc_col != -1:
                 break
 
+        # Tax column heuristics
+        subtotal_col = -1
+        tax_amount_col = -1
+        tax_rate_col = -1
+        tax_type_col = -1
+
+        subtotal_keywords = ["subtotal", "subtot", "netamount", "netamt", "pretax", "beforetax", "taxableamount", "baseamount"]
+        for kw in subtotal_keywords:
+            for idx, h in enumerate(lowered):
+                if h == kw or (len(kw) > 3 and kw in h):
+                    subtotal_col = idx
+                    break
+            if subtotal_col != -1:
+                break
+
+        tax_amount_keywords = ["taxamount", "taxamt", "gstamount", "vatamount", "taxvalue", "tax", "gst", "vat", "cgst", "sgst", "igst", "salestax"]
+        for kw in tax_amount_keywords:
+            for idx, h in enumerate(lowered):
+                if idx in (amount_col, subtotal_col):
+                    continue
+                if h == kw or (len(kw) > 2 and kw in h):
+                    tax_amount_col = idx
+                    break
+            if tax_amount_col != -1:
+                break
+
+        tax_rate_keywords = ["taxrate", "gstrate", "vatrate", "taxpercent", "taxpct", "taxperc"]
+        for kw in tax_rate_keywords:
+            for idx, h in enumerate(lowered):
+                if h == kw or (len(kw) > 3 and kw in h):
+                    tax_rate_col = idx
+                    break
+            if tax_rate_col != -1:
+                break
+
+        tax_type_keywords = ["taxtype", "gsttype", "vattype", "taxcategory", "taxcode", "taxname"]
+        for kw in tax_type_keywords:
+            for idx, h in enumerate(lowered):
+                if h == kw or (len(kw) > 3 and kw in h):
+                    tax_type_col = idx
+                    break
+            if tax_type_col != -1:
+                break
+    else:
+        subtotal_col = -1
+        tax_amount_col = -1
+        tax_rate_col = -1
+        tax_type_col = -1
+
     # Inspect sample rows if columns missing
     if sample_rows:
         for c in range(num_cols):
@@ -581,6 +635,10 @@ def _heuristic_column_mapping(
         invoice_num_col_idx=inv_num_col,
         description_col_idx=desc_col,
         data_start_row_idx=data_start,
+        subtotal_col_idx=subtotal_col,
+        tax_amount_col_idx=tax_amount_col,
+        tax_rate_col_idx=tax_rate_col,
+        tax_type_col_idx=tax_type_col,
     )
 
 
@@ -601,11 +659,15 @@ def _discover_schema_mapping_with_ai(
         "The uploaded file structure and column names do not match our standard Backend Schema.\n"
         "Inspect the column names and the first 2 to 3 sample rows of actual data to map each field to the Backend Target Schema.\n\n"
         "BACKEND TARGET SCHEMA:\n"
-        "- amount: Total monetary amount due (float > 0, e.g. $2,500.00, 7300, 1250.50). MUST NOT BE CONFUSED WITH DATES OR CODES.\n"
+        "- amount: Total monetary amount due (float > 0). MUST NOT BE CONFUSED WITH DATES OR CODES.\n"
         "- vendor_name: Official company, merchant, or supplier name.\n"
         "- invoice_date: Billing date or invoice date (YYYY-MM-DD).\n"
         "- invoice_number: Invoice reference code or ID.\n"
-        "- description: Line item description or service details.\n\n"
+        "- description: Line item description or service details.\n"
+        "- subtotal: Subtotal / net amount BEFORE tax (float). Column may be named: Subtotal, Net Amount, Pre-Tax, Taxable Amount.\n"
+        "- tax_amount: Tax charged (GST/VAT/Sales Tax amount as float). Column may be named: Tax, GST, VAT, CGST, SGST, IGST, Tax Amount.\n"
+        "- tax_rate: Tax percentage rate (float, e.g. 18.0). Column may be named: Tax Rate, GST Rate, Tax%.\n"
+        "- tax_type: Tax category string (e.g. GST, VAT). Column may be named: Tax Type, Tax Name.\n\n"
         f"COLUMN NAMES / CANDIDATES: {headers if headers else 'None (Headless CSV)'}\n\n"
         "FIRST 2-3 SAMPLE ROWS:\n"
     )
@@ -620,6 +682,10 @@ def _discover_schema_mapping_with_ai(
         '  "date_col_idx": <int>,\n'
         '  "invoice_num_col_idx": <int>,\n'
         '  "description_col_idx": <int>,\n'
+        '  "subtotal_col_idx": <int>,\n'
+        '  "tax_amount_col_idx": <int>,\n'
+        '  "tax_rate_col_idx": <int>,\n'
+        '  "tax_type_col_idx": <int>,\n'
         '  "data_start_row_idx": <0 if file has no header, or 1 if row 0 is header>\n'
         "}"
     )
@@ -660,6 +726,10 @@ def _discover_schema_mapping_with_ai(
         ai_inv_idx = int(data.get("invoice_num_col_idx", -1))
         ai_desc_idx = int(data.get("description_col_idx", -1))
         ai_data_start = int(data.get("data_start_row_idx", 1 if headers else 0))
+        ai_subtotal_idx = int(data.get("subtotal_col_idx", -1))
+        ai_tax_amount_idx = int(data.get("tax_amount_col_idx", -1))
+        ai_tax_rate_idx = int(data.get("tax_rate_col_idx", -1))
+        ai_tax_type_idx = int(data.get("tax_type_col_idx", -1))
 
         # Validate that the AI-selected amount column actually contains numeric amounts
         is_amount_valid = False
@@ -677,6 +747,10 @@ def _discover_schema_mapping_with_ai(
             invoice_num_col_idx=ai_inv_idx if (0 <= ai_inv_idx < num_cols) else heuristic_map.invoice_num_col_idx,
             description_col_idx=ai_desc_idx if (0 <= ai_desc_idx < num_cols) else heuristic_map.description_col_idx,
             data_start_row_idx=ai_data_start,
+            subtotal_col_idx=ai_subtotal_idx if (0 <= ai_subtotal_idx < num_cols) else heuristic_map.subtotal_col_idx,
+            tax_amount_col_idx=ai_tax_amount_idx if (0 <= ai_tax_amount_idx < num_cols) else heuristic_map.tax_amount_col_idx,
+            tax_rate_col_idx=ai_tax_rate_idx if (0 <= ai_tax_rate_idx < num_cols) else heuristic_map.tax_rate_col_idx,
+            tax_type_col_idx=ai_tax_type_idx if (0 <= ai_tax_type_idx < num_cols) else heuristic_map.tax_type_col_idx,
         )
     except Exception as exc:
         logger.warning("Gemini AI schema discovery failed: %s. Using heuristic mapping.", exc)
@@ -821,6 +895,45 @@ def parse_invoices_from_csv(file_path: str) -> List[ExtractedInvoice]:
         if 0 <= mapping.description_col_idx < len(row):
             desc = row[mapping.description_col_idx].strip() or None
 
+        # 6. Tax Field Extraction
+        csv_subtotal = None
+        csv_tax_amount = None
+        csv_tax_rate = 0.0
+        csv_tax_type = "GST"
+
+        if 0 <= mapping.subtotal_col_idx < len(row):
+            v = clean_amount_value(row[mapping.subtotal_col_idx])
+            if v > 0:
+                csv_subtotal = v
+
+        if 0 <= mapping.tax_amount_col_idx < len(row):
+            v = clean_amount_value(row[mapping.tax_amount_col_idx])
+            if v > 0:
+                csv_tax_amount = v
+
+        if 0 <= mapping.tax_rate_col_idx < len(row):
+            try:
+                rv = row[mapping.tax_rate_col_idx].strip().replace("%", "")
+                csv_tax_rate = float(rv) if rv else 0.0
+            except (ValueError, AttributeError):
+                csv_tax_rate = 0.0
+
+        if 0 <= mapping.tax_type_col_idx < len(row):
+            tv = row[mapping.tax_type_col_idx].strip()
+            if tv:
+                csv_tax_type = tv
+
+        # Derive missing tax values
+        csv_tax_applied = bool(csv_subtotal or csv_tax_amount or csv_tax_rate)
+        if csv_tax_applied:
+            total_amt = round(abs(amt), 2)
+            if csv_subtotal is None and csv_tax_amount is not None:
+                csv_subtotal = round(total_amt - csv_tax_amount, 2)
+            if csv_tax_amount is None and csv_subtotal is not None:
+                csv_tax_amount = round(total_amt - csv_subtotal, 2)
+            if csv_subtotal and csv_subtotal > 0 and csv_tax_amount and csv_tax_rate <= 0:
+                csv_tax_rate = round((csv_tax_amount / csv_subtotal) * 100, 1)
+
         invoices.append(
             ExtractedInvoice(
                 vendor_name=vendor,
@@ -830,8 +943,14 @@ def parse_invoices_from_csv(file_path: str) -> List[ExtractedInvoice]:
                 page_number=row_idx,
                 invoice_number=inv_num,
                 description=desc,
+                tax_applied=csv_tax_applied,
+                subtotal=csv_subtotal,
+                tax_amount=csv_tax_amount,
+                tax_type=csv_tax_type if csv_tax_applied else "GST",
+                tax_rate=csv_tax_rate,
             )
         )
+
 
     logger.info("Successfully extracted %d invoice(s) from CSV file '%s'.", len(invoices), os.path.basename(file_path))
     return invoices
@@ -878,8 +997,33 @@ def extract_invoices_from_document(file_path: str) -> List[ExtractedInvoice]:
             with open(file_path, "rb") as f:
                 pdf_bytes = f.read()
             from hybrid_extractor import run_hybrid_pdf_pipeline
-            bulk_res = asyncio.run(run_hybrid_pdf_pipeline(pdf_bytes, filename, max_concurrency=15))
-            if bulk_res.invoices:
+
+            # Run in a new thread with its own event loop to avoid deadlock
+            # when called from inside an already-running asyncio event loop (FastAPI/uvicorn)
+            _result_holder: list = []
+            _exc_holder: list = []
+
+            def _run_in_new_loop() -> None:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                try:
+                    res = loop.run_until_complete(
+                        run_hybrid_pdf_pipeline(pdf_bytes, filename, max_concurrency=10)
+                    )
+                    _result_holder.append(res)
+                except Exception as e:
+                    _exc_holder.append(e)
+                finally:
+                    loop.close()
+
+            t = threading.Thread(target=_run_in_new_loop, daemon=True)
+            t.start()
+            t.join(timeout=300)  # 5-minute timeout for large PDFs
+
+            if _exc_holder:
+                raise _exc_holder[0]
+            bulk_res = _result_holder[0] if _result_holder else None
+            if bulk_res and bulk_res.invoices:
                 return [
                     ExtractedInvoice(
                         vendor_name=item.vendor_name,
@@ -893,6 +1037,11 @@ def extract_invoices_from_document(file_path: str) -> List[ExtractedInvoice]:
                         description=getattr(item, "description", None),
                         service_period=getattr(item, "service_period", None),
                         po_number=getattr(item, "po_number", None),
+                        tax_applied=getattr(item, "tax_applied", False),
+                        subtotal=getattr(item, "subtotal", None),
+                        tax_amount=getattr(item, "tax_amount", None),
+                        tax_type=getattr(item, "tax_type", "GST"),
+                        tax_rate=getattr(item, "tax_rate", 0.0),
                     )
                     for item in bulk_res.invoices
                 ]
@@ -1051,7 +1200,30 @@ def extract_and_persist_invoice(file_path: str, user_id: Optional[int] = None) -
         logger.info("Total invoices identified across document: %d", len(invoices_to_save))
 
         # 2. Persist all invoices to PostgreSQL using local NullPool engine
-        saved_records = asyncio.run(_save_invoices_to_db(invoices_to_save, original_filename, user_id=user_id))
+        # Use a new thread + new event loop to avoid deadlock inside FastAPI's running loop
+        _save_result: list = []
+        _save_exc: list = []
+
+        def _run_save() -> None:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            try:
+                records = loop.run_until_complete(
+                    _save_invoices_to_db(invoices_to_save, original_filename, user_id=user_id)
+                )
+                _save_result.append(records)
+            except Exception as e:
+                _save_exc.append(e)
+            finally:
+                loop.close()
+
+        save_thread = threading.Thread(target=_run_save, daemon=True)
+        save_thread.start()
+        save_thread.join(timeout=120)
+
+        if _save_exc:
+            raise _save_exc[0]
+        saved_records = _save_result[0] if _save_result else []
         logger.info("Successfully committed %d invoice(s) to PostgreSQL.", len(saved_records))
 
         itemized_results = [

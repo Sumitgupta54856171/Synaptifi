@@ -6,149 +6,181 @@ import {
   CardDescription,
   CardContent,
 } from '@/components/ui/card'
-import { toast } from '@/components/ui/sonner'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import {
   Sparkles,
   CheckCircle2,
   AlertCircle,
   UploadCloud,
+  RefreshCw,
+  GitMerge,
+  AlertTriangle,
+  SlidersHorizontal,
+  Save,
+  Zap,
+  XCircle,
 } from 'lucide-react'
 import {
-  useSplitExceptions,
   useSplitUnmatchedLedger,
-  useScanSplitMatchesMutation,
   useApplySplitMatchMutation,
+  useRejectSplitCandidateMutation,
+  usePreIdentifiedSplitCandidates,
+  useSplitSettings,
+  useUpdateSplitSettingsMutation,
+  useAutoAcceptQualifiedMutation,
+  SPLIT_RECONCILIATION_QUERY_KEYS,
 } from '../hooks/useSplitReconciliation'
 import {
   SplitHeader,
   SplitMetricsCards,
-  SplitCandidatesList,
   SplitHowItWorksCard,
 } from '../components/splitReconciliation'
 import { BankStatementUpload } from '../components/BankStatementUpload'
-import type { MultiMatchCandidate, BannerNotification } from '../types'
+import type { BannerNotification, PreIdentifiedSplitCandidate } from '../types'
+import { useQueryClient } from '@tanstack/react-query'
 
 export function SplitReconciliationPage() {
-  const { data: exceptions = [], isLoading: loadingExceptions, refetch: refetchExceptions } = useSplitExceptions()
-  const { data: unmatchedLedgers = [], isLoading: loadingLedgers, refetch: refetchLedgers } = useSplitUnmatchedLedger()
-  const scanMutation = useScanSplitMatchesMutation()
-  const applyMutation = useApplySplitMatchMutation()
+  // Pre-identified candidates loaded immediately (fast — no combinatorial scan)
+  const {
+    data: preIdentified = [],
+    isLoading: loadingPreIdentified,
+    refetch: refetchPreIdentified,
+  } = usePreIdentifiedSplitCandidates()
 
-  const [candidates, setCandidates] = useState<MultiMatchCandidate[]>([])
+  // Unmatched ledger for metrics display
+  const { data: unmatchedLedgers = [], isLoading: loadingLedgers, refetch: refetchLedgers } = useSplitUnmatchedLedger()
+
+  // Split limit settings and auto-accept mutations
+  const { data: splitSettings, isLoading: loadingSettings } = useSplitSettings()
+  const updateSettingsMutation = useUpdateSplitSettingsMutation()
+  const autoAcceptMutation = useAutoAcceptQualifiedMutation()
+
+  const applyMutation = useApplySplitMatchMutation()
+  const rejectMutation = useRejectSplitCandidateMutation()
+  const queryClient = useQueryClient()
+
   const [showUploadModal, setShowUploadModal] = useState(false)
   const [notification, setNotification] = useState<BannerNotification | null>(null)
   const [auditNotes, setAuditNotes] = useState<Record<number, string>>({})
-  const [expandedCandidates, setExpandedCandidates] = useState<Record<number, boolean>>({})
+  const [expandedPreId, setExpandedPreId] = useState<Record<number, boolean>>({})
 
-  const loadingData = loadingExceptions || loadingLedgers
-  const scanning = scanMutation.isPending
-  const applyingInvoiceId = applyMutation.isPending && applyMutation.variables ? applyMutation.variables.invoiceId : null
+  // Limit mode: 'pct' | 'amount'
+  const [limitMode, setLimitMode] = useState<'pct' | 'amount'>('pct')
+  const [limitValue, setLimitValue] = useState<string>('')
 
-  // Run Multi-Transaction Scan
-  const handleScanMatches = async () => {
-    setNotification(null)
-    scanMutation.mutate(undefined, {
+  // Sync settings when loaded
+  useEffect(() => {
+    if (splitSettings) {
+      if (splitSettings.split_auto_accept_amount != null && splitSettings.split_auto_accept_amount > 0) {
+        setLimitMode('amount')
+        setLimitValue(String(splitSettings.split_auto_accept_amount))
+      } else if (splitSettings.split_auto_accept_pct != null && splitSettings.split_auto_accept_pct > 0) {
+        setLimitMode('pct')
+        setLimitValue(String(splitSettings.split_auto_accept_pct))
+      } else {
+        setLimitMode('pct')
+        setLimitValue('5.0')
+      }
+    }
+  }, [splitSettings])
+
+  const handleSaveLimit = () => {
+    const val = parseFloat(limitValue)
+    if (isNaN(val) || val <= 0) {
+      updateSettingsMutation.mutate({
+        split_auto_accept_pct: null,
+        split_auto_accept_amount: null,
+      })
+      return
+    }
+    if (limitMode === 'pct') {
+      updateSettingsMutation.mutate({
+        split_auto_accept_pct: val,
+        split_auto_accept_amount: null,
+      })
+    } else {
+      updateSettingsMutation.mutate({
+        split_auto_accept_amount: val,
+        split_auto_accept_pct: null,
+      })
+    }
+  }
+
+  const handleRunAutoAccept = () => {
+    autoAcceptMutation.mutate(undefined, {
       onSuccess: (res) => {
-        setCandidates(res.candidates)
-
-        // Auto-expand all discovered candidates
-        const initExpanded: Record<number, boolean> = {}
-        res.candidates.forEach((c) => {
-          initExpanded[c.invoice_id] = true
-        })
-        setExpandedCandidates(initExpanded)
-
-        if (res.matches_found > 0) {
-          const msg = `Identified ${res.matches_found} multi-transaction combination match${
-            res.matches_found > 1 ? 'es' : ''
-          }!`
-          setNotification({
-            type: 'success',
-            message: msg,
-            subMessage: 'Review the breakdown below and click Approve & Reconcile.',
-          })
-          toast.success(msg, {
-            description: 'Candidate multi-transaction split combinations ready for approval.',
-          })
-        } else {
-          const msg = 'Scan completed. No split-payment combinations found.'
-          setNotification({
-            type: 'info',
-            message: msg,
-            subMessage: `Scanned ${res.total_exceptions_scanned} exception invoices against ${unmatchedLedgers.length} unmatched transactions.`,
-          })
-          toast.info('Split Match Scan Finished', {
-            description: `Scanned ${res.total_exceptions_scanned} invoices against ${unmatchedLedgers.length} transactions.`,
-          })
-        }
-      },
-      onError: (err) => {
         setNotification({
-          type: 'destructive',
-          message: err.message || 'Multi-transaction scan failed.',
+          type: res.auto_accepted_count > 0 ? 'success' : 'info',
+          message: res.message,
+          subMessage: res.auto_accepted_count > 0 ? `${res.auto_accepted_count} invoice(s) automatically reconciled.` : undefined,
         })
+        refreshAllData()
       },
     })
   }
 
-  // Auto scan on initial mount once data is ready if exceptions and ledgers exist
-  useEffect(() => {
-    if (!loadingData && exceptions.length > 0 && unmatchedLedgers.length >= 2 && candidates.length === 0 && !scanMutation.isSuccess && !scanMutation.isPending) {
-      handleScanMatches()
-    }
-  }, [loadingData, exceptions.length, unmatchedLedgers.length])
+  const loadingData = loadingPreIdentified || loadingLedgers
+  const applyingInvoiceId = applyMutation.isPending && applyMutation.variables ? applyMutation.variables.invoiceId : null
+  const rejectingInvoiceId = rejectMutation.isPending && rejectMutation.variables ? rejectMutation.variables.invoiceId : null
 
-  // Apply Multi-Match
-  const handleApplyMatch = (candidate: MultiMatchCandidate) => {
+  // Apply a pre-identified split candidate
+  const handleApplyPreIdentified = (candidate: PreIdentifiedSplitCandidate) => {
     const ledgerIds = candidate.transactions.map((t) => t.id)
-    const userNote = auditNotes[candidate.invoice_id] || ''
-    const invCode = candidate.invoice_number || `INV-${String(candidate.invoice_id).padStart(4, '0')}`
-
+    const userNote = auditNotes[candidate.invoice_id]?.trim() || 'Approved by CFO in Split Reconciliation Review.'
     applyMutation.mutate(
       { invoiceId: candidate.invoice_id, ledgerIds, userNote },
       {
         onSuccess: (res) => {
-          const successTitle = `Successfully reconciled Invoice ${invCode} (${candidate.vendor_name})!`
-          const successSub = `Combined ${ledgerIds.length} split transactions totaling $${res.reconciled_amount.toFixed(2)}.`
-
           setNotification({
             type: 'success',
-            message: successTitle,
-            subMessage: successSub,
+            message: `Reconciled Invoice ${candidate.invoice_number || candidate.invoice_id} (${candidate.vendor_name})!`,
+            subMessage: `Split match applied — $${res.reconciled_amount.toFixed(2)} reconciled.`,
           })
-
-          // Remove candidate from list
-          setCandidates((prev) => prev.filter((c) => c.invoice_id !== candidate.invoice_id))
-          refetchExceptions()
+          refetchPreIdentified()
           refetchLedgers()
         },
         onError: (err) => {
-          setNotification({
-            type: 'destructive',
-            message: err.message || 'Failed to apply multi-transaction match.',
-          })
+          setNotification({ type: 'destructive', message: err.message || 'Failed to apply split match.' })
         },
       }
     )
   }
 
-  const toggleExpand = (invoiceId: number) => {
-    setExpandedCandidates((prev) => ({
-      ...prev,
-      [invoiceId]: !prev[invoiceId],
-    }))
+  // Reject a pre-identified split candidate (leaves invoice in general exceptions review)
+  const handleRejectPreIdentified = (candidate: PreIdentifiedSplitCandidate) => {
+    const userNote = auditNotes[candidate.invoice_id]?.trim() || 'Rejected split match combination in CFO Review.'
+    rejectMutation.mutate(
+      { invoiceId: candidate.invoice_id, reason: userNote },
+      {
+        onSuccess: (res) => {
+          setNotification({
+            type: 'info',
+            message: `Rejected Split Match for Invoice ${candidate.invoice_number || candidate.invoice_id}`,
+            subMessage: res.message || 'Candidate removed from Split page and retained in Exceptions queue for manual review.',
+          })
+          refetchPreIdentified()
+          refetchLedgers()
+        },
+        onError: (err) => {
+          setNotification({ type: 'destructive', message: err.message || 'Failed to reject split candidate.' })
+        },
+      }
+    )
+  }
+
+  const toggleExpandPreId = (invoiceId: number) => {
+    setExpandedPreId((prev) => ({ ...prev, [invoiceId]: !prev[invoiceId] }))
   }
 
   const handleAuditNoteChange = (invoiceId: number, note: string) => {
-    setAuditNotes((prev) => ({
-      ...prev,
-      [invoiceId]: note,
-    }))
+    setAuditNotes((prev) => ({ ...prev, [invoiceId]: note }))
   }
 
   const refreshAllData = () => {
-    refetchExceptions()
+    refetchPreIdentified()
     refetchLedgers()
+    queryClient.invalidateQueries({ queryKey: SPLIT_RECONCILIATION_QUERY_KEYS.all })
   }
 
   return (
@@ -179,10 +211,7 @@ export function SplitReconciliationPage() {
               )}
             </div>
           </div>
-          <button
-            onClick={() => setNotification(null)}
-            className="text-xs opacity-60 hover:opacity-100 cursor-pointer"
-          >
+          <button onClick={() => setNotification(null)} className="text-xs opacity-60 hover:opacity-100 cursor-pointer">
             Dismiss
           </button>
         </div>
@@ -190,20 +219,122 @@ export function SplitReconciliationPage() {
 
       {/* Page Header */}
       <SplitHeader
-        scanning={scanning}
         showUploadModal={showUploadModal}
         onToggleUploadModal={() => setShowUploadModal(!showUploadModal)}
-        onScanMatches={handleScanMatches}
       />
 
       {/* Summary Metric Cards */}
       <SplitMetricsCards
-        exceptionsCount={exceptions.length}
+        exceptionsCount={preIdentified.length}
         unmatchedLedgersCount={unmatchedLedgers.length}
-        candidatesCount={candidates.length}
+        candidatesCount={preIdentified.length}
       />
 
-      {/* Upload Drawer / Section */}
+      {/* Split Limit & Auto-Accept Configuration Card */}
+      <Card className="border-indigo-100 dark:border-indigo-900/40 bg-gradient-to-r from-indigo-50/40 via-background to-blue-50/30 dark:from-indigo-950/20 dark:via-background dark:to-blue-950/20 shadow-xs">
+        <CardContent className="p-4 sm:p-5">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <SlidersHorizontal className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                <h3 className="font-semibold text-sm text-foreground">
+                  Split Shortfall Limit &amp; Auto-Accept Policy
+                </h3>
+                {splitSettings?.split_auto_accept_pct ? (
+                  <Badge variant="outline" className="text-xs bg-indigo-500/10 border-indigo-200 text-indigo-700 dark:text-indigo-300">
+                    Active Limit: {splitSettings.split_auto_accept_pct}%
+                  </Badge>
+                ) : splitSettings?.split_auto_accept_amount ? (
+                  <Badge variant="outline" className="text-xs bg-indigo-500/10 border-indigo-200 text-indigo-700 dark:text-indigo-300">
+                    Active Limit: ${splitSettings.split_auto_accept_amount.toFixed(2)}
+                  </Badge>
+                ) : (
+                  <Badge variant="outline" className="text-xs bg-muted text-muted-foreground">
+                    Manual Approval Required
+                  </Badge>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Set maximum allowable shortfall/exceed tolerance. Split candidates satisfying this threshold can be auto-accepted without manual clicking.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2.5 flex-wrap sm:flex-nowrap">
+              {/* Mode switch */}
+              <div className="flex items-center rounded-lg border bg-muted/30 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setLimitMode('pct')}
+                  className={`px-2.5 py-1 rounded-md font-medium transition-all ${
+                    limitMode === 'pct'
+                      ? 'bg-background text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  Percentage (%)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLimitMode('amount')}
+                  className={`px-2.5 py-1 rounded-md font-medium transition-all ${
+                    limitMode === 'amount'
+                      ? 'bg-background text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  Amount ($)
+                </button>
+              </div>
+
+              {/* Input field */}
+              <div className="relative w-28">
+                <input
+                  type="number"
+                  step={limitMode === 'pct' ? '0.1' : '5'}
+                  min="0"
+                  max={limitMode === 'pct' ? '100' : '10000'}
+                  value={limitValue}
+                  onChange={(e) => setLimitValue(e.target.value)}
+                  placeholder={limitMode === 'pct' ? 'e.g. 5.0' : 'e.g. 50'}
+                  className="w-full text-xs font-mono font-medium rounded-lg border px-2.5 py-1.5 bg-background outline-none focus:ring-1 focus:ring-indigo-500"
+                />
+                <span className="absolute right-2.5 top-1.5 text-xs text-muted-foreground pointer-events-none">
+                  {limitMode === 'pct' ? '%' : '$'}
+                </span>
+              </div>
+
+              {/* Save Limit Button */}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={handleSaveLimit}
+                disabled={updateSettingsMutation.isPending || loadingSettings}
+                className="text-xs h-8 px-3 border-indigo-200 dark:border-indigo-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 gap-1.5"
+              >
+                <Save className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                {updateSettingsMutation.isPending ? 'Saving...' : 'Save Limit'}
+              </Button>
+
+              {/* Auto-Accept Qualified Button */}
+              <Button
+                size="sm"
+                onClick={handleRunAutoAccept}
+                disabled={
+                  autoAcceptMutation.isPending ||
+                  (!splitSettings?.split_auto_accept_pct && !splitSettings?.split_auto_accept_amount) ||
+                  preIdentified.length === 0
+                }
+                className="text-xs h-8 px-3 bg-indigo-600 hover:bg-indigo-700 text-white gap-1.5 shadow-xs"
+              >
+                <Zap className={`h-3.5 w-3.5 ${autoAcceptMutation.isPending ? 'animate-bounce' : ''}`} />
+                {autoAcceptMutation.isPending ? 'Auto-Accepting...' : 'Auto-Accept Qualified'}
+              </Button>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Upload Drawer */}
       {showUploadModal && (
         <Card className="border-indigo-200 dark:border-indigo-900/50 bg-indigo-50/20 dark:bg-indigo-950/10">
           <CardHeader className="pb-3">
@@ -219,28 +350,170 @@ export function SplitReconciliationPage() {
             <BankStatementUpload
               onUploadSuccess={() => {
                 refreshAllData()
-                handleScanMatches()
               }}
             />
           </CardContent>
         </Card>
       )}
 
-      {/* Split Payment Candidates List */}
-      <SplitCandidatesList
-        candidates={candidates}
-        scanning={scanning}
-        loadingData={loadingData}
-        applyingInvoiceId={applyingInvoiceId}
-        expandedCandidates={expandedCandidates}
-        auditNotes={auditNotes}
-        onRefreshData={refreshAllData}
-        onScanMatches={handleScanMatches}
-        onOpenUpload={() => setShowUploadModal(true)}
-        onToggleExpand={toggleExpand}
-        onAuditNoteChange={handleAuditNoteChange}
-        onApplyMatch={handleApplyMatch}
-      />
+      {/* ── PRE-IDENTIFIED SPLIT CANDIDATES (AI flagged) ── */}
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-5 w-5 text-amber-500" />
+              <CardTitle className="text-base">AI-Flagged Split Candidates</CardTitle>
+              {preIdentified.length > 0 && (
+                <Badge variant="destructive" className="text-xs">{preIdentified.length} Pending Review</Badge>
+              )}
+            </div>
+            <Button variant="ghost" size="sm" onClick={refreshAllData} disabled={loadingData}>
+              <RefreshCw className={`h-4 w-4 mr-1 ${loadingData ? 'animate-spin' : ''}`} />
+              Refresh
+            </Button>
+          </div>
+          <CardDescription className="text-xs">
+            These invoices were flagged by the AI agent as multi-deposit split payments requiring human approval.
+            No ledger transactions have been consumed yet.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {loadingPreIdentified ? (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground py-4">
+              <RefreshCw className="h-4 w-4 animate-spin" /> Loading split candidates...
+            </div>
+          ) : preIdentified.length === 0 ? (
+            <p className="text-sm text-muted-foreground py-4 text-center">
+              No AI-flagged split candidates at this time.
+            </p>
+          ) : (
+            <div className="space-y-4">
+              {preIdentified.map((candidate) => (
+                <div
+                  key={candidate.invoice_id}
+                  className="border rounded-xl p-4 bg-amber-50/30 dark:bg-amber-950/10 border-amber-200 dark:border-amber-900/40"
+                >
+                  {/* Header row */}
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <GitMerge className="h-4 w-4 text-amber-600 shrink-0" />
+                        <span className="font-semibold text-sm">
+                          {candidate.invoice_number || `INV-${candidate.invoice_id}`}
+                        </span>
+                        <span className="text-muted-foreground text-xs">— {candidate.vendor_name}</span>
+                        <Badge variant="outline" className="text-xs border-amber-400 text-amber-700 dark:text-amber-300">
+                          {candidate.coverage_pct}% covered
+                        </Badge>
+                        <Badge variant="outline" className="text-xs">
+                          {candidate.transactions.length} ledger entries
+                        </Badge>
+                      </div>
+                      <div className="mt-1 text-xs text-muted-foreground flex items-center gap-1.5 flex-wrap">
+                        <span>Invoice: <strong>${candidate.invoice_amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong></span>
+                        <span>·</span>
+                        <span>Ledger total: <strong>${candidate.total_ledger_amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong></span>
+                        <span>·</span>
+                        {candidate.shortfall < 0 ? (
+                          <span>Exceed Amount: <strong className="text-emerald-600 dark:text-emerald-400 font-semibold">+${Math.abs(candidate.shortfall).toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong> (Overpaid)</span>
+                        ) : candidate.shortfall > 0 ? (
+                          <span>Shortfall: <strong className="text-rose-600 dark:text-rose-400 font-semibold">${candidate.shortfall.toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong></span>
+                        ) : (
+                          <span className="text-emerald-600 font-semibold">Exact Match ($0.00 difference)</span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => toggleExpandPreId(candidate.invoice_id)}
+                      className="text-xs text-blue-600 hover:underline shrink-0"
+                    >
+                      {expandedPreId[candidate.invoice_id] ? 'Collapse' : 'Expand'}
+                    </button>
+                  </div>
+
+                  {/* Expanded detail */}
+                  {expandedPreId[candidate.invoice_id] && (
+                    <div className="mt-3 space-y-3">
+                      {/* Transactions list */}
+                      <div className="space-y-1.5">
+                        {candidate.transactions.map((txn) => (
+                          <div
+                            key={txn.id}
+                            className="flex items-center justify-between text-xs bg-white dark:bg-zinc-900 rounded-lg px-3 py-2 border"
+                          >
+                            <span className="text-muted-foreground">Ledger #{txn.id}</span>
+                            <span className="font-mono">${txn.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}</span>
+                            <span className="text-muted-foreground">{txn.transaction_date}</span>
+                            <span className="truncate max-w-[180px] text-muted-foreground">{txn.description}</span>
+                            <Badge variant={txn.is_matched ? 'default' : 'secondary'} className="text-xs">
+                              {txn.is_matched ? 'Matched' : 'Unmatched'}
+                            </Badge>
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* AI Reasoning */}
+                      <div className="text-xs text-muted-foreground bg-zinc-50 dark:bg-zinc-900 rounded-lg px-3 py-2 border">
+                        <span className="font-medium">AI Note: </span>{candidate.reasoning}
+                      </div>
+
+                      {/* Audit note input + action buttons */}
+                      <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
+                        <input
+                          type="text"
+                          value={auditNotes[candidate.invoice_id] || ''}
+                          onChange={(e) => handleAuditNoteChange(candidate.invoice_id, e.target.value)}
+                          placeholder="Optional CFO note (e.g. Approved wire tranche or Reject mismatch)..."
+                          className="flex-1 text-xs border rounded-lg px-3 py-1.5 bg-background outline-none focus:ring-1 focus:ring-blue-500"
+                        />
+                        <div className="flex items-center gap-2 shrink-0">
+                          {/* Reject Button */}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="text-xs border-rose-300 dark:border-rose-900 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 gap-1.5"
+                            disabled={
+                              rejectingInvoiceId === candidate.invoice_id ||
+                              applyingInvoiceId === candidate.invoice_id
+                            }
+                            onClick={() => handleRejectPreIdentified(candidate)}
+                          >
+                            {rejectingInvoiceId === candidate.invoice_id ? (
+                              <><RefreshCw className="h-3.5 w-3.5 animate-spin" /> Rejecting...</>
+                            ) : (
+                              <><XCircle className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" /> Reject Match</>
+                            )}
+                          </Button>
+
+                          {/* Approve Button */}
+                          <Button
+                            size="sm"
+                            className="text-xs bg-amber-600 hover:bg-amber-700 text-white gap-1.5"
+                            disabled={
+                              applyingInvoiceId === candidate.invoice_id ||
+                              rejectingInvoiceId === candidate.invoice_id ||
+                              candidate.transactions.length === 0 ||
+                              candidate.transactions.some((t) => t.is_matched)
+                            }
+                            onClick={() => handleApplyPreIdentified(candidate)}
+                          >
+                            {applyingInvoiceId === candidate.invoice_id ? (
+                              <><RefreshCw className="h-3.5 w-3.5 animate-spin" /> Applying...</>
+                            ) : (
+                              <><CheckCircle2 className="h-3.5 w-3.5" /> Approve &amp; Reconcile</>
+                            )}
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
 
       {/* How it Works Footer */}
       <SplitHowItWorksCard />
