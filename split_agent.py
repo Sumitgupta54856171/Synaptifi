@@ -29,7 +29,13 @@ from multi_reconciler import (
     normalize_vendor_name,
     compute_acronym,
 )
-from ai_entity_resolver import is_description_for_vendor_ai, resolve_vendors_with_ai
+from ai_entity_resolver import (
+    is_description_for_vendor_ai,
+    resolve_vendors_with_ai,
+    clean_party_name,
+    extract_party_from_description,
+    _PARTY_TO_VENDOR_EXCLUSIVE,
+)
 
 
 from collections import defaultdict
@@ -49,7 +55,12 @@ async def _load_vendor_association_history(db: AsyncSession, user_id: Optional[i
         aliases: Dict[str, Set[str]] = defaultdict(set)
         for v_name, b_party in res.all():
             if v_name and b_party:
-                aliases[v_name.upper().strip()].add(b_party.upper().strip())
+                v_clean = v_name.upper().strip()
+                p_raw = b_party.upper().strip()
+                p_clean = clean_party_name(b_party)
+                aliases[v_clean].add(p_raw)
+                if p_clean:
+                    aliases[v_clean].add(p_clean)
         return aliases
     except Exception as e:
         logger.warning("Could not load vendor association history: %s", e)
@@ -60,12 +71,14 @@ async def _is_ledger_strictly_for_invoice_async(
     ledger: BankLedger,
     inv: Invoice,
     vendor_aliases: Optional[Set[str]] = None,
+    enforce_exclusive_restriction: bool = True,
 ) -> bool:
     """Check if a bank ledger strictly belongs to the vendor and references this invoice.
     PREVENTS CROSS-VENDOR CONTAMINATION:
     1. If the ledger explicitly mentions another different invoice, reject it.
-    2. Check approved historical vendor associations (Sigma history).
-    3. The ledger must positively match this invoice's reference, vendor tokens, or AI entity resolution.
+    2. Check strict exclusive reservation (if enabled and bound to other vendor(s), reject).
+    3. Check approved historical vendor associations (Sigma history).
+    4. The ledger must positively match this invoice's reference, vendor tokens, or AI entity resolution.
     """
     desc = ledger.description or ""
     desc_upper = desc.upper()
@@ -82,11 +95,19 @@ async def _is_ledger_strictly_for_invoice_async(
         if not has_our_ref:
             return False
 
+    party = extract_party_from_description(desc)
+    party_clean = clean_party_name(party)
+
+    # Check strict exclusive reservation: if this party is bound to other vendors and NOT this vendor, reject!
+    if enforce_exclusive_restriction and party:
+        p_raw = party.upper().strip()
+        owner_vendors = _PARTY_TO_VENDOR_EXCLUSIVE.get(p_raw) or _PARTY_TO_VENDOR_EXCLUSIVE.get(party_clean)
+        if owner_vendors and inv.vendor_name.upper().strip() not in owner_vendors:
+            return False
+
     # Check approved historical vendor associations (Sigma history from Phase 5 approvals)
     if vendor_aliases:
-        from ai_entity_resolver import extract_party_from_description
-        party = extract_party_from_description(desc)
-        if party and party.upper().strip() in vendor_aliases:
+        if party and (party.upper().strip() in vendor_aliases or party_clean in vendor_aliases):
             return True
 
     # Positive vendor relevance check
@@ -101,7 +122,11 @@ async def _is_ledger_strictly_for_invoice_async(
         return True
 
     # AI Dynamic Entity Resolution
-    return await is_description_for_vendor_ai(inv.vendor_name, desc)
+    return await is_description_for_vendor_ai(
+        inv.vendor_name,
+        desc,
+        enforce_exclusive=enforce_exclusive_restriction,
+    )
 
 
 def _is_ledger_strictly_for_invoice(ledger: BankLedger, inv: Invoice) -> bool:
@@ -230,20 +255,19 @@ async def run_split_agent(
     # Pre-extract party names once to avoid costly repeated regex in combination loops
     party_by_ledger_id: Dict[int, str] = {l.id: extract_party_from_description(l.description) for l in all_user_ledgers}
 
-    # Candidate ledgers per invoice cache: inv.id -> List[BankLedger]
     inv_candidate_ledgers: Dict[int, List[BankLedger]] = {}
     for inv in exception_invoices:
         inv_amt = float(inv.amount)
         if inv_amt <= 0:
             continue
-        v_aliases = vendor_history_aliases.get(inv.vendor_name.upper().strip(), set())
         cands = []
         for l in all_user_ledgers:
             if not l.is_matched and l.matched_invoice_id is None:
                 # A deposit larger than invoice amount + fee ceiling cannot be part of split payment
                 if float(l.received_amount) > inv_amt + fee_ceiling:
                     continue
-                if await _is_ledger_strictly_for_invoice_async(l, inv, vendor_aliases=v_aliases):
+                # Phase 2, 3, 4: Pure same-vendor matching without historical pattern restriction
+                if await _is_ledger_strictly_for_invoice_async(l, inv, vendor_aliases=None, enforce_exclusive_restriction=False):
                     cands.append(l)
         inv_candidate_ledgers[inv.id] = cands
 
@@ -321,6 +345,10 @@ async def run_split_agent(
     # -------------------------------------------------------------------------
     # PHASE 3: Closest 1:1 Match for remaining exception invoices passing Layer 1 & 2
     # -------------------------------------------------------------------------
+    # Learned patterns from Phase 3 & Phase 4 during this session (applied in Phase 5 & 6, and saved to DB for future Phase 1 & 2)
+    learned_vendor_patterns: Dict[str, Set[str]] = defaultdict(set)
+    learned_party_to_vendors: Dict[str, Set[str]] = defaultdict(set)
+
     for inv in exception_invoices:
         if inv.id in reconciled_invoice_ids:
             continue
@@ -366,6 +394,32 @@ async def run_split_agent(
             l.split_agent_checked = True
             consumed_ledger_ids.add(l.id)
 
+            # Record Phase 3 memory pattern (bank transaction party <-> vendor)
+            l_party = party_by_ledger_id.get(l.id) or extract_party_from_description(l.description)
+            if l_party and l_party.strip():
+                p_raw = l_party.strip()
+                p_clean = clean_party_name(p_raw)
+                v_clean = inv.vendor_name.strip()
+                v_upper = v_clean.upper()
+                learned_vendor_patterns[v_upper].add(p_raw.upper())
+                if p_clean:
+                    learned_vendor_patterns[v_upper].add(p_clean)
+                learned_party_to_vendors[p_raw.upper()].add(v_upper)
+                if p_clean:
+                    learned_party_to_vendors[p_clean].add(v_upper)
+                try:
+                    assoc = VendorAssociationHistory(
+                        vendor_name=v_clean,
+                        bank_party_name=p_clean or p_raw,
+                        verified_by_user_id=user_id,
+                        source_invoice_id=inv.id,
+                        notes=f"Auto-learned from Phase 3 reconciliation for Invoice #{inv.invoice_number or inv.id}",
+                        user_id=user_id,
+                    )
+                    db.add(assoc)
+                except Exception as e:
+                    logger.warning("Could not record Phase 3 vendor association: %s", e)
+
             reconciled_invoice_ids.add(inv.id)
             split_candidates_count += 1
             candidate_invoices_summary.append({
@@ -384,10 +438,6 @@ async def run_split_agent(
     # -------------------------------------------------------------------------
     # PHASE 4: Same-Vendor Multi-Transaction Combination passing Layer 1 & 2
     # -------------------------------------------------------------------------
-    # Phase 4 memory: learned vendor-to-bank-party patterns (applied ONLY in Phase 5)
-    phase4_vendor_patterns: Dict[str, Set[str]] = defaultdict(set)
-    phase4_party_to_vendors: Dict[str, Set[str]] = defaultdict(set)
-
     for inv in exception_invoices:
         await asyncio.sleep(0)  # Yield to event loop
         if inv.id in reconciled_invoice_ids:
@@ -447,16 +497,20 @@ async def run_split_agent(
                 # Record Phase 4 memory pattern (bank transaction party <-> vendor)
                 l_party = party_by_ledger_id.get(l.id) or extract_party_from_description(l.description)
                 if l_party and l_party.strip():
-                    p_clean = l_party.strip()
-                    p_upper = p_clean.upper()
+                    p_raw = l_party.strip()
+                    p_clean = clean_party_name(p_raw)
                     v_clean = inv.vendor_name.strip()
                     v_upper = v_clean.upper()
-                    phase4_vendor_patterns[v_upper].add(p_upper)
-                    phase4_party_to_vendors[p_upper].add(v_upper)
+                    learned_vendor_patterns[v_upper].add(p_raw.upper())
+                    if p_clean:
+                        learned_vendor_patterns[v_upper].add(p_clean)
+                    learned_party_to_vendors[p_raw.upper()].add(v_upper)
+                    if p_clean:
+                        learned_party_to_vendors[p_clean].add(v_upper)
                     try:
                         assoc = VendorAssociationHistory(
                             vendor_name=v_clean,
-                            bank_party_name=p_clean,
+                            bank_party_name=p_clean or p_raw,
                             verified_by_user_id=user_id,
                             source_invoice_id=inv.id,
                             notes=f"Auto-learned from Phase 4 reconciliation for Invoice #{inv.invoice_number or inv.id}",
@@ -484,25 +538,42 @@ async def run_split_agent(
             best_partial_combos[inv.id] = best_partial
 
     # -------------------------------------------------------------------------
-    # PHASE 5: Cross-Vendor Multi-Transaction Combination (Mandatory Human Approval)
+    # PHASE 5: Cross-Vendor / Pattern Multi-Transaction Combination (Mandatory Human Approval)
     # -------------------------------------------------------------------------
     # Invoices that did not match same-vendor combinations are matched against
-    # unconsumed transactions across DIFFERENT vendors.
+    # unconsumed transactions using Phase 3 & 4 memory & historical patterns.
     # RULE: DO NOT AUTO-PASS! They remain in EXCEPTION_HUMAN_REVIEW and appear
     # on the Split Matching page for CFO approval.
     #
-    # PHASE 4 MEMORY & EXCLUSIVE PATTERN MATCHING RULE:
-    # 1. Any bank transaction matching a Phase 4 learned pattern (e.g. Microsoft India)
+    # PHASE 3 & 4 MEMORY & EXCLUSIVE PATTERN MATCHING RULE:
+    # 1. Any bank transaction matching a learned pattern (e.g. Microsoft India)
     #    can ONLY be used by invoices for that specific vendor (GitHub / Adobe).
     # 2. It is STRICTLY BLOCKED for any other vendor (e.g. Datadog cannot use it).
-    # 3. Invoices for GitHub / Adobe CAN match combinations of those learned pattern transactions.
+    # 3. An invoice's candidate pool MUST ONLY contain transactions belonging to its vendor
+    #    or its approved/learned patterns (NEVER foreign vendors like Atlassian in Dropbox).
 
+    combined_vendor_allowed_parties: Dict[str, Set[str]] = defaultdict(set)
     combined_party_to_vendors: Dict[str, Set[str]] = defaultdict(set)
-    for p_upper, v_set in phase4_party_to_vendors.items():
-        combined_party_to_vendors[p_upper].update(v_set)
+
     for v_upper, aliases in vendor_history_aliases.items():
-        for p_upper in aliases:
-            combined_party_to_vendors[p_upper].add(v_upper)
+        for p in aliases:
+            p_c = clean_party_name(p)
+            combined_vendor_allowed_parties[v_upper].add(p)
+            if p_c:
+                combined_vendor_allowed_parties[v_upper].add(p_c)
+            combined_party_to_vendors[p].add(v_upper)
+            if p_c:
+                combined_party_to_vendors[p_c].add(v_upper)
+
+    for v_upper, p_set in learned_vendor_patterns.items():
+        for p in p_set:
+            p_c = clean_party_name(p)
+            combined_vendor_allowed_parties[v_upper].add(p)
+            if p_c:
+                combined_vendor_allowed_parties[v_upper].add(p_c)
+            combined_party_to_vendors[p].add(v_upper)
+            if p_c:
+                combined_party_to_vendors[p_c].add(v_upper)
 
     for inv in exception_invoices:
         await asyncio.sleep(0)  # Yield to event loop
@@ -510,8 +581,11 @@ async def run_split_agent(
             continue
         inv_amt = float(inv.amount)
         inv_v_upper = inv.vendor_name.upper().strip()
+        allowed_parties = combined_vendor_allowed_parties.get(inv_v_upper, set())
 
-        # Build eligible unconsumed candidate transactions for this invoice
+        # Build eligible unconsumed candidate transactions for THIS specific invoice:
+        # STRICT ISOLATION: MUST ONLY include transactions that belong to this vendor
+        # (directly or via learned/historical patterns)!
         eligible_ledgers = []
         for l in all_user_ledgers:
             if l.is_matched or l.matched_invoice_id is not None or l.id in consumed_ledger_ids:
@@ -520,17 +594,24 @@ async def run_split_agent(
                 continue
 
             l_party = party_by_ledger_id.get(l.id) or extract_party_from_description(l.description)
-            l_p_upper = l_party.upper().strip() if l_party else ""
+            l_p_raw = l_party.upper().strip() if l_party else ""
+            l_p_clean = clean_party_name(l_party)
 
-            # Check if this transaction's party is bound to any vendor(s) via Phase 4 memory or historical patterns
-            bound_vendors = combined_party_to_vendors.get(l_p_upper, set())
-            if bound_vendors:
-                # This transaction belongs exclusively to bound_vendors
-                if inv_v_upper not in bound_vendors:
-                    # Blocked: this transaction is reserved for another vendor (e.g. GitHub or Adobe)
-                    continue
+            # Check exclusive reservation: if this transaction's party is bound to other vendor(s) and NOT this vendor, reject!
+            bound_vendors = combined_party_to_vendors.get(l_p_raw, set()) | combined_party_to_vendors.get(l_p_clean, set())
+            if bound_vendors and inv_v_upper not in bound_vendors:
+                continue
 
-            eligible_ledgers.append(l)
+            # Positive match check: Does this transaction belong to this invoice's vendor?
+            matches_pattern = (l_p_raw in allowed_parties) or (l_p_clean in allowed_parties)
+            matches_vendor_direct = (
+                inv.id in inv_candidate_ledgers and l in inv_candidate_ledgers[inv.id]
+            ) or (
+                await _is_ledger_strictly_for_invoice_async(l, inv, vendor_aliases=allowed_parties)
+            )
+
+            if matches_pattern or matches_vendor_direct:
+                eligible_ledgers.append(l)
 
         unconsumed_global = eligible_ledgers[:15]
         if len(unconsumed_global) < 2:
@@ -539,17 +620,6 @@ async def run_split_agent(
         all_cross_vendor_matches = []
         for k in range(2, min(5, len(unconsumed_global) + 1)):
             for combo in itertools.combinations(unconsumed_global, k):
-                # Verify that this combo is cross-vendor OR contains a learned cross-party pattern match
-                distinct_parties = {party_by_ledger_id.get(l.id) for l in combo}
-                has_learned_pattern = any(
-                    (party_by_ledger_id.get(l.id) or "").upper().strip() in (
-                        phase4_vendor_patterns.get(inv_v_upper, set()) | vendor_history_aliases.get(inv_v_upper, set())
-                    )
-                    for l in combo
-                )
-                if len(distinct_parties) <= 1 and not has_learned_pattern:
-                    continue  # already evaluated in same-vendor phases
-
                 combo_sum = round(sum(float(l.received_amount) for l in combo), 2)
                 shortfall = round(inv_amt - combo_sum, 2)
                 shortfall_pct = round((shortfall / inv_amt) * 100.0, 3) if inv_amt > 0 else 0.0

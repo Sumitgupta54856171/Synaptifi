@@ -5,6 +5,7 @@ Allows human review approval/rejection, calculates remaining balances, updates a
 and integrates with Reminders, Alerts, and vendor email notifications.
 """
 
+from collections import defaultdict
 import json
 import logging
 import re
@@ -16,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models import BankLedger, Invoice, InvoiceStatus, Reminder, User
 from email_service import is_gmail_configured, send_real_gmail
+from ai_entity_resolver import clean_party_name, extract_party_from_description
 
 logger = logging.getLogger("autocfo.partial_reconciler")
 
@@ -220,6 +222,9 @@ async def scan_partial_matches(
     for v_upper, aliases in vendor_history_aliases.items():
         for p_upper in aliases:
             party_to_vendors[p_upper].add(v_upper)
+            p_c = clean_party_name(p_upper)
+            if p_c:
+                party_to_vendors[p_c].add(v_upper)
 
     for inv in invoices:
         already_paid, linked_ids = await get_invoice_already_paid(inv, db)
@@ -353,7 +358,8 @@ async def scan_partial_matches(
             l_party = extract_party_from_description(ledger.description or "")
             if l_party:
                 l_p_upper = l_party.upper().strip()
-                bound_vendors = party_to_vendors.get(l_p_upper, set())
+                l_p_clean = clean_party_name(l_party)
+                bound_vendors = party_to_vendors.get(l_p_upper, set()) | party_to_vendors.get(l_p_clean, set())
                 if bound_vendors and inv.vendor_name.upper().strip() not in bound_vendors:
                     # Blocked: this transaction belongs exclusively to other vendor(s) (e.g. GitHub / Adobe)
                     continue
@@ -466,7 +472,11 @@ async def accept_partial_match(
     l_party = extract_party_from_description(ledger.description or "")
     if l_party:
         l_p_upper = l_party.upper().strip()
-        bound_vendors = {v for v, aliases in vendor_history_aliases.items() if l_p_upper in aliases}
+        l_p_clean = clean_party_name(l_party)
+        bound_vendors = {
+            v for v, aliases in vendor_history_aliases.items()
+            if l_p_upper in aliases or l_p_clean in aliases
+        }
         if bound_vendors and invoice.vendor_name.upper().strip() not in bound_vendors:
             raise ValueError(
                 f"Pattern isolation error: Transaction #{ledger.id} ('{l_party}') is bound exclusively to {', '.join(bound_vendors)}. "

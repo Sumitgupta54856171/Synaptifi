@@ -5,6 +5,8 @@ vendor names, subsidiaries, parent companies, Indian legal entity names,
 and banking party descriptions dynamically WITHOUT hardcoded dictionaries.
 """
 
+import asyncio
+from collections import defaultdict
 import json
 import logging
 import re
@@ -14,17 +16,32 @@ from llm_provider import get_react_llm
 
 logger = logging.getLogger("autocfo.ai_entity_resolver")
 
+
+def clean_party_name(party: Optional[str]) -> str:
+    """Normalize bank party or vendor pattern string:
+    - Strips bracketed references like '[REF: BARB...]'
+    - Strips 'REF: ...'
+    - Normalizes multiple spaces and returns uppercase
+    """
+    if not party:
+        return ""
+    p = re.sub(r"\[.*?\]|\(.*?\)", " ", party)
+    p = re.sub(r"\bREF:\s*\S+", " ", p, flags=re.IGNORECASE)
+    p = re.sub(r"\s+", " ", p).strip().upper()
+    return p
+
+
 # Dynamic runtime cache: (invoice_vendor, bank_party) -> bool or vendor_mappings
 _AI_VENDOR_MAPPING_CACHE: Dict[str, str] = {}
 _AI_VERIFIED_PAIRS: Dict[str, bool] = {}
-# Strict exclusive party-to-vendor reservation: bank_party_upper -> vendor_name_upper
-_PARTY_TO_VENDOR_EXCLUSIVE: Dict[str, str] = {}
+# Strict exclusive party-to-vendor reservation: bank_party_upper -> Set[vendor_name_upper]
+_PARTY_TO_VENDOR_EXCLUSIVE: Dict[str, Set[str]] = defaultdict(set)
 
 
 async def load_historical_vendor_associations(db, user_id: Optional[int] = None) -> None:
     """Load verified vendor-to-bank-party links (Sigma history) into memory.
     Enforces exclusive mapping across Phase 1, Phase 2, Phase 3, Phase 4, and Phase 5:
-    e.g. 'MICROSOFT CORPORATION INDIA PVT LTD' is locked to 'GITHUB INC'.
+    e.g. 'MICROSOFT CORPORATION INDIA PVT LTD' is locked to 'GITHUB INC' (and 'ADOBE INC' if mapped).
     """
     try:
         from sqlalchemy import select, or_
@@ -36,11 +53,14 @@ async def load_historical_vendor_associations(db, user_id: Optional[int] = None)
         for v_name, b_party in res.all():
             if v_name and b_party:
                 v_clean = v_name.strip().upper()
-                p_clean = b_party.strip().upper()
-                _AI_VENDOR_MAPPING_CACHE[v_clean] = p_clean
-                _AI_VERIFIED_PAIRS[f"{v_clean}||{p_clean}"] = True
-                _PARTY_TO_VENDOR_EXCLUSIVE[p_clean] = v_clean
-                logger.info("🔒 Loaded Exclusive Vendor Association: '%s' <-> '%s'", v_clean, p_clean)
+                p_raw = b_party.strip().upper()
+                p_clean = clean_party_name(b_party)
+                for p in {p_raw, p_clean}:
+                    if p:
+                        _AI_VENDOR_MAPPING_CACHE[v_clean] = p
+                        _AI_VERIFIED_PAIRS[f"{v_clean}||{p}"] = True
+                        _PARTY_TO_VENDOR_EXCLUSIVE[p].add(v_clean)
+                logger.info("🔒 Loaded Exclusive Vendor Association: '%s' <-> '%s'", v_clean, p_clean or p_raw)
     except Exception as e:
         logger.warning("Could not load vendor associations into ai_entity_resolver: %s", e)
 
@@ -132,7 +152,7 @@ Return ONLY a valid JSON dictionary where each key is an Invoice Vendor and each
     return {v: _AI_VENDOR_MAPPING_CACHE.get(v, "") for v in invoice_vendors}
 
 
-async def is_description_for_vendor_ai(vendor_name: str, description: str) -> bool:
+async def is_description_for_vendor_ai(vendor_name: str, description: str, enforce_exclusive: bool = True) -> bool:
     """Check if bank description corresponds to the invoice vendor using AI entity resolution."""
     if not vendor_name or not description:
         return False
@@ -144,19 +164,21 @@ async def is_description_for_vendor_ai(vendor_name: str, description: str) -> bo
     v_upper = vendor_name.strip().upper()
     p_upper = party.strip().upper()
     cache_key = f"{v_upper}||{p_upper}"
-    if cache_key in _AI_VERIFIED_PAIRS:
+    if enforce_exclusive and cache_key in _AI_VERIFIED_PAIRS:
         return _AI_VERIFIED_PAIRS[cache_key]
 
     # Check strict exclusive party-to-vendor reservation (Sigma history)
-    owner_vendor = _PARTY_TO_VENDOR_EXCLUSIVE.get(p_upper)
-    if owner_vendor:
-        if owner_vendor == v_upper:
-            _AI_VERIFIED_PAIRS[cache_key] = True
-            return True
-        else:
-            # Exclusively reserved for a different vendor! Block matching with this vendor!
-            _AI_VERIFIED_PAIRS[cache_key] = False
-            return False
+    p_clean = clean_party_name(party)
+    if enforce_exclusive:
+        owner_vendors = _PARTY_TO_VENDOR_EXCLUSIVE.get(p_upper) or _PARTY_TO_VENDOR_EXCLUSIVE.get(p_clean)
+        if owner_vendors:
+            if v_upper in owner_vendors:
+                _AI_VERIFIED_PAIRS[cache_key] = True
+                return True
+            else:
+                # Exclusively reserved for different vendor(s)! Block matching with this vendor!
+                _AI_VERIFIED_PAIRS[cache_key] = False
+                return False
 
     # Fast direct substring check first
     v_clean = re.sub(r"[^\w\s]", " ", vendor_name.lower())
