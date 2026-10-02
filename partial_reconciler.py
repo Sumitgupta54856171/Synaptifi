@@ -5,6 +5,7 @@ Allows human review approval/rejection, calculates remaining balances, updates a
 and integrates with Reminders, Alerts, and vendor email notifications.
 """
 
+from collections import defaultdict
 import json
 import logging
 import re
@@ -16,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models import BankLedger, Invoice, InvoiceStatus, Reminder, User
 from email_service import is_gmail_configured, send_real_gmail
+from ai_entity_resolver import clean_party_name, extract_party_from_description
 
 logger = logging.getLogger("autocfo.partial_reconciler")
 
@@ -126,6 +128,10 @@ async def get_invoice_already_paid(invoice: Invoice, db: AsyncSession) -> Tuple[
             parsed = json.loads(invoice.matched_ledger_ids)
             if isinstance(parsed, list):
                 matched_ids.extend([int(x) for x in parsed if str(x).isdigit()])
+            elif isinstance(parsed, dict) and "combinations" in parsed:
+                combos = parsed.get("combinations", [])
+                if combos and isinstance(combos[0], list):
+                    matched_ids.extend([int(x) for x in combos[0] if str(x).isdigit()])
         except Exception:
             for part in invoice.matched_ledger_ids.split(","):
                 part = part.strip()
@@ -140,11 +146,19 @@ async def get_invoice_already_paid(invoice: Invoice, db: AsyncSession) -> Tuple[
         return 0.0, []
 
     res = await db.execute(
-        select(func.coalesce(func.sum(BankLedger.received_amount), 0.0))
-        .where(BankLedger.id.in_(matched_ids))
+        select(BankLedger.id, BankLedger.received_amount)
+        .where(
+            BankLedger.id.in_(matched_ids),
+            or_(
+                BankLedger.matched_invoice_id == invoice.id,
+                BankLedger.matched_invoice_id.is_(None),
+            ),
+        )
     )
-    total_paid = float(res.scalar_one())
-    return round(total_paid, 2), matched_ids
+    valid_rows = res.all()
+    valid_ids = [r[0] for r in valid_rows]
+    total_paid = float(sum(float(r[1]) for r in valid_rows))
+    return round(total_paid, 2), valid_ids
 
 
 async def scan_partial_matches(
@@ -170,7 +184,7 @@ async def scan_partial_matches(
         invoice_scope = true()
         ledger_scope = true()
 
-    # Fetch active unpaid invoices (pending or in human review)
+    # Fetch active unpaid invoices (pending, human review, or partial payment)
     inv_res = await db.execute(
         select(Invoice)
         .where(
@@ -178,6 +192,7 @@ async def scan_partial_matches(
             Invoice.status.in_([
                 InvoiceStatus.PENDING.value,
                 InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value,
+                InvoiceStatus.PARTIAL_PAYMENT.value,
             ]),
         )
         .order_by(Invoice.due_date.asc(), Invoice.id.desc())
@@ -187,7 +202,11 @@ async def scan_partial_matches(
     # Fetch all unmatched ledger entries
     ledger_res = await db.execute(
         select(BankLedger)
-        .where(ledger_scope, BankLedger.is_matched == False)
+        .where(
+            ledger_scope,
+            BankLedger.is_matched == False,
+            BankLedger.matched_invoice_id.is_(None),
+        )
         .order_by(BankLedger.transaction_date.desc(), BankLedger.id.desc())
         .limit(3000)
     )
@@ -197,12 +216,23 @@ async def scan_partial_matches(
     active_partial_invoices: List[Dict[str, Any]] = []
     used_ledger_ids: Set[int] = set()
 
+    from split_agent import _load_vendor_association_history
+    vendor_history_aliases = await _load_vendor_association_history(db, user_id)
+    party_to_vendors: Dict[str, Set[str]] = defaultdict(set)
+    for v_upper, aliases in vendor_history_aliases.items():
+        for p_upper in aliases:
+            party_to_vendors[p_upper].add(v_upper)
+            p_c = clean_party_name(p_upper)
+            if p_c:
+                party_to_vendors[p_c].add(v_upper)
+
     for inv in invoices:
         already_paid, linked_ids = await get_invoice_already_paid(inv, db)
         remaining_balance = round(float(inv.amount) - already_paid, 2)
+        is_phase5 = bool(inv.matched_ledger_ids and "combinations" in (inv.matched_ledger_ids or ""))
 
-        # Track invoices that already have partial payments active
-        if already_paid > 0:
+        # Track invoices that already have partial payments active, flagged, or Phase 5 combinations
+        if already_paid > 0 or inv.status == InvoiceStatus.PARTIAL_PAYMENT.value or is_phase5:
             active_partial_invoices.append({
                 "invoice_id": inv.id,
                 "invoice_number": inv.invoice_number or f"INV-{inv.id:04d}",
@@ -225,25 +255,69 @@ async def scan_partial_matches(
         vendor_acronym = compute_acronym(vendor_tokens)
         inv_ref = inv.invoice_number or f"INV-{inv.id:04d}"
 
-        # 1. Check if AI reconciliation explicitly flagged a specific Bank Ledger in reasoning/notes or matched_ledger_id
-        explicit_match = re.search(r"Bank Ledger #(\d+)", f"{inv.reasoning or ''} {inv.resolution_notes or ''}")
-        explicit_ledger_id = int(explicit_match.group(1)) if explicit_match else None
-        if not explicit_ledger_id and inv.matched_ledger_id and inv.status == InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value:
-            explicit_ledger_id = inv.matched_ledger_id
+        # 1. Extract all candidate bank ledger IDs from AI reconciliation notes, matched_ledger_ids, or explicit text
+        explicit_ledger_ids: List[int] = []
+        full_text = f"{inv.reasoning or ''} {inv.resolution_notes or ''}"
 
-        if explicit_ledger_id and explicit_ledger_id not in used_ledger_ids:
-            expl_ledger = next((l for l in unmatched_ledgers if l.id == explicit_ledger_id), None)
+        # Check for rejection remarks like "[Partial Match Rejected on ... for TXN #7875"
+        rejected_lids: Set[int] = set()
+        for rm in re.findall(r"Partial Match Rejected.*?#(?:TXN-)?(\d+)", full_text, re.IGNORECASE):
+            rejected_lids.add(int(rm))
+
+        if inv.matched_ledger_ids:
+            try:
+                parsed_ids = json.loads(inv.matched_ledger_ids)
+                if isinstance(parsed_ids, list):
+                    for pid in parsed_ids:
+                        if str(pid).isdigit():
+                            explicit_ledger_ids.append(int(pid))
+                elif isinstance(parsed_ids, dict) and "combinations" in parsed_ids:
+                    combos = parsed_ids.get("combinations", [])
+                    for combo in combos:
+                        if isinstance(combo, list):
+                            for pid in combo:
+                                if str(pid).isdigit() and int(pid) not in explicit_ledger_ids:
+                                    explicit_ledger_ids.append(int(pid))
+            except Exception:
+                pass
+
+        if inv.matched_ledger_id and inv.matched_ledger_id not in explicit_ledger_ids:
+            explicit_ledger_ids.append(inv.matched_ledger_id)
+
+        # Also extract all "#(\d+)" or "Ledger #(\d+)" from reasoning/notes
+        inv_num_digits = set(re.findall(r"\d+", inv_ref))
+        for m in re.findall(r"(?:Ledger\s*#?|TXN-|transaction\s*#?|#)(\d+)", full_text, re.IGNORECASE):
+            lid = int(m)
+            if lid != inv.id and str(lid) not in inv_num_digits and 100 <= lid <= 999999:
+                if lid not in explicit_ledger_ids:
+                    explicit_ledger_ids.append(lid)
+
+        # Filter out rejected IDs
+        explicit_ledger_ids = [lid for lid in explicit_ledger_ids if lid not in rejected_lids]
+
+        found_explicit = False
+        for expl_lid in explicit_ledger_ids:
+            if expl_lid in used_ledger_ids or expl_lid in linked_ids:
+                continue
+            expl_ledger = next((l for l in unmatched_ledgers if l.id == expl_lid), None)
             if not expl_ledger:
-                expl_res = await db.execute(select(BankLedger).where(BankLedger.id == explicit_ledger_id))
+                expl_res = await db.execute(
+                    select(BankLedger).where(
+                        BankLedger.id == expl_lid,
+                        BankLedger.is_matched == False,
+                        BankLedger.matched_invoice_id.is_(None),
+                    )
+                )
                 expl_ledger = expl_res.scalar_one_or_none()
 
-            if expl_ledger and expl_ledger.id not in used_ledger_ids:
+            # Must be strictly unmatched
+            if expl_ledger and not expl_ledger.is_matched and expl_ledger.matched_invoice_id is None:
                 ledger_amt = round(float(expl_ledger.received_amount), 2)
                 new_total_paid = round(already_paid + ledger_amt, 2)
                 new_remaining = max(0.0, round(float(inv.amount) - new_total_paid, 2))
                 is_completion = new_remaining <= 0.01
-                coverage_pct = round((ledger_amt / float(inv.amount)) * 100, 1)
-                total_coverage_pct = round((new_total_paid / float(inv.amount)) * 100, 1)
+                coverage_pct = round((ledger_amt / float(inv.amount)) * 100, 1) if float(inv.amount) > 0 else 0.0
+                total_coverage_pct = round((new_total_paid / float(inv.amount)) * 100, 1) if float(inv.amount) > 0 else 0.0
 
                 candidates.append({
                     "candidate_id": f"PM-{inv.id}-{expl_ledger.id}",
@@ -267,15 +341,28 @@ async def scan_partial_matches(
                     "total_coverage_pct": total_coverage_pct,
                     "is_completion": is_completion,
                     "confidence": 98,
-                    "match_reason": f"AI Flagged Partial Payment: {inv.reasoning or 'Partial match identified by AI reconciliation'}",
+                    "match_reason": f"AI Detected Partial Deposit: {expl_ledger.description or ''} (${ledger_amt:,.2f})",
                 })
                 used_ledger_ids.add(expl_ledger.id)
-                continue
+                found_explicit = True
+
+        if found_explicit:
+            continue
 
         # 2. Evaluate unmatched bank transactions against this invoice
         for ledger in unmatched_ledgers:
-            if ledger.id in used_ledger_ids:
+            if ledger.id in used_ledger_ids or ledger.id in rejected_lids:
                 continue
+
+            # Strict Pattern Isolation: If transaction party is bound to specific vendor(s), only allow those vendors
+            l_party = extract_party_from_description(ledger.description or "")
+            if l_party:
+                l_p_upper = l_party.upper().strip()
+                l_p_clean = clean_party_name(l_party)
+                bound_vendors = party_to_vendors.get(l_p_upper, set()) | party_to_vendors.get(l_p_clean, set())
+                if bound_vendors and inv.vendor_name.upper().strip() not in bound_vendors:
+                    # Blocked: this transaction belongs exclusively to other vendor(s) (e.g. GitHub / Adobe)
+                    continue
 
             ledger_amt = round(float(ledger.received_amount), 2)
             # Must be a partial payment (less than remaining balance) or exact completion payment
@@ -291,8 +378,8 @@ async def scan_partial_matches(
             new_total_paid = round(already_paid + ledger_amt, 2)
             new_remaining = max(0.0, round(float(inv.amount) - new_total_paid, 2))
             is_completion = new_remaining <= 0.01
-            coverage_pct = round((ledger_amt / float(inv.amount)) * 100, 1)
-            total_coverage_pct = round((new_total_paid / float(inv.amount)) * 100, 1)
+            coverage_pct = round((ledger_amt / float(inv.amount)) * 100, 1) if float(inv.amount) > 0 else 0.0
+            total_coverage_pct = round((new_total_paid / float(inv.amount)) * 100, 1) if float(inv.amount) > 0 else 0.0
 
             confidence = strength
             if is_completion:
@@ -367,14 +454,34 @@ async def accept_partial_match(
     if not invoice:
         raise ValueError(f"Invoice #{invoice_id} not found.")
 
+    if invoice.status == InvoiceStatus.PAID.value:
+        raise ValueError(f"Invoice #{invoice.id} ({invoice.invoice_number or invoice.id}) is already marked as PAID.")
+
     # 2. Fetch Bank Ledger Entry
     led_res = await db.execute(select(BankLedger).where(BankLedger.id == ledger_id))
     ledger = led_res.scalar_one_or_none()
     if not ledger:
         raise ValueError(f"Bank transaction #{ledger_id} not found.")
 
-    if ledger.is_matched:
+    if ledger.is_matched or ledger.matched_invoice_id is not None:
         raise ValueError(f"Bank transaction #{ledger_id} is already matched to Invoice #{ledger.matched_invoice_id}.")
+
+    # Strict Pattern Isolation: Verify transaction is not bound exclusively to another vendor
+    from split_agent import _load_vendor_association_history
+    vendor_history_aliases = await _load_vendor_association_history(db, user_id)
+    l_party = extract_party_from_description(ledger.description or "")
+    if l_party:
+        l_p_upper = l_party.upper().strip()
+        l_p_clean = clean_party_name(l_party)
+        bound_vendors = {
+            v for v, aliases in vendor_history_aliases.items()
+            if l_p_upper in aliases or l_p_clean in aliases
+        }
+        if bound_vendors and invoice.vendor_name.upper().strip() not in bound_vendors:
+            raise ValueError(
+                f"Pattern isolation error: Transaction #{ledger.id} ('{l_party}') is bound exclusively to {', '.join(bound_vendors)}. "
+                f"It cannot be matched to invoice for '{invoice.vendor_name}'."
+            )
 
     # 3. Mark Bank Ledger as Matched
     ledger.is_matched = True
@@ -403,7 +510,7 @@ async def accept_partial_match(
         invoice.resolution_notes = f"{note_prefix} {status_msg} {custom_notes or ''}".strip()
         invoice.reasoning = f"Settled via partial payment tranches: ${new_total_paid:.2f} total."
     else:
-        invoice.status = InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value
+        invoice.status = InvoiceStatus.PARTIAL_PAYMENT.value
         status_msg = f"Paid: ${new_total_paid:.2f} / ${float(invoice.amount):.2f}. Outstanding remainder: ${new_remaining:.2f}."
         invoice.resolution_notes = f"{note_prefix} {status_msg} {custom_notes or ''}".strip()
         invoice.reasoning = f"Partial match accepted. Remainder of ${new_remaining:.2f} pending from {invoice.vendor_name}."
@@ -562,7 +669,7 @@ async def get_partial_matching_stats(
     else:
         invoice_scope = true()
 
-    # All active invoices with partial payments or pending
+    # All active invoices with partial payments, pending, or in review
     res = await db.execute(
         select(Invoice)
         .where(
@@ -570,6 +677,7 @@ async def get_partial_matching_stats(
             Invoice.status.in_([
                 InvoiceStatus.PENDING.value,
                 InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value,
+                InvoiceStatus.PARTIAL_PAYMENT.value,
             ]),
         )
     )
@@ -582,7 +690,7 @@ async def get_partial_matching_stats(
 
     for inv in invoices:
         paid, _ = await get_invoice_already_paid(inv, db)
-        if paid > 0:
+        if paid > 0 or inv.status == InvoiceStatus.PARTIAL_PAYMENT.value:
             partial_invoices_count += 1
             rem = max(0.0, float(inv.amount) - paid)
             total_partially_paid += paid
@@ -594,4 +702,176 @@ async def get_partial_matching_stats(
         "total_partially_paid": round(total_partially_paid, 2),
         "total_remaining_balance": round(total_remaining_balance, 2),
         "total_partial_invoice_amount": round(total_partial_invoice_amount, 2),
+    }
+
+
+async def approve_partial_complete(
+    invoice_id: int,
+    db: AsyncSession,
+    user_id: Optional[int] = None,
+    company_id: Optional[int] = None,
+    notes: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Manually approve an invoice in partial payment status as fully complete / settled."""
+    inv_res = await db.execute(select(Invoice).where(Invoice.id == invoice_id))
+    invoice = inv_res.scalar_one_or_none()
+    if not invoice:
+        fb_res = await db.execute(
+            select(Invoice).where(
+                or_(
+                    Invoice.id == invoice_id,
+                    Invoice.invoice_number == f"INV-{invoice_id}",
+                    Invoice.invoice_number == f"SPLIT-INV-{invoice_id}",
+                    Invoice.invoice_number == str(invoice_id),
+                    Invoice.invoice_number.ilike(f"%{invoice_id}%"),
+                )
+            )
+        )
+        invoice = fb_res.scalar_one_or_none()
+    if not invoice:
+        raise ValueError(f"Invoice #{invoice_id} not found.")
+
+    already_paid, linked_ids = await get_invoice_already_paid(invoice, db)
+
+    # ANTI-DUPLICATE CHECK: Verify no linked ledger transaction is already consumed by another invoice
+    if linked_ids:
+        conflict_res = await db.execute(
+            select(BankLedger).where(
+                BankLedger.id.in_(linked_ids),
+                BankLedger.is_matched == True,
+                BankLedger.matched_invoice_id.is_not(None),
+                BankLedger.matched_invoice_id != invoice.id,
+            )
+        )
+        conflicts = list(conflict_res.scalars().all())
+        if conflicts:
+            conflict_descs = [f"#{c.id} (matched to Invoice #{c.matched_invoice_id})" for c in conflicts]
+            conflict_ids = {c.id for c in conflicts}
+            # Remove conflicted IDs from invoice
+            linked_ids = [lid for lid in linked_ids if lid not in conflict_ids]
+            invoice.matched_ledger_ids = json.dumps(linked_ids)
+            already_paid, _ = await get_invoice_already_paid(invoice, db)
+            remaining_balance = round(float(invoice.amount) - already_paid, 2)
+            raise ValueError(
+                f"Transaction reuse error: Transaction(s) {', '.join(conflict_descs)} are already reconciled to another invoice. "
+                f"They were unlinked from this invoice. Remaining balance is ${remaining_balance:.2f}."
+            )
+
+    remaining_balance = round(float(invoice.amount) - already_paid, 2)
+    today_str = date.today().isoformat()
+
+    invoice.status = InvoiceStatus.PAID.value
+    invoice.reconciliation_date = date.today()
+
+    # Atomically lock and mark all linked ledger entries as matched to this invoice
+    if linked_ids:
+        l_res = await db.execute(select(BankLedger).where(BankLedger.id.in_(linked_ids)))
+        for led in l_res.scalars().all():
+            led.is_matched = True
+            led.matched_invoice_id = invoice.id
+
+    shortfall_text = f" (Shortfall / variance of ${remaining_balance:.2f} written off / absorbed)" if remaining_balance > 0 else ""
+    cfo_note = f"Partial payment approved as complete settlement by CFO on {today_str}. Total paid to date: ${already_paid:.2f}{shortfall_text}."
+    if notes:
+        cfo_note += f" Notes: {notes}"
+
+    invoice.resolution_notes = f"{(invoice.resolution_notes or '').strip()} {cfo_note}".strip()
+    invoice.reasoning = f"Manually approved as fully settled by CFO on {today_str}."
+
+    # Complete any pending reminders for this invoice
+    rem_res = await db.execute(
+        select(Reminder).where(
+            Reminder.invoice_id == invoice.id,
+            Reminder.status != "completed",
+        )
+    )
+    for rem in rem_res.scalars().all():
+        rem.status = "completed"
+
+    await db.commit()
+    await db.refresh(invoice)
+
+    return {
+        "status": "success",
+        "invoice_id": invoice.id,
+        "invoice_number": invoice.invoice_number or f"INV-{invoice.id:04d}",
+        "vendor_name": invoice.vendor_name,
+        "status_label": invoice.status,
+        "already_paid": already_paid,
+        "remaining_balance": remaining_balance,
+        "message": f"Invoice #{invoice.invoice_number or invoice.id} ({invoice.vendor_name}) marked as complete payment.",
+    }
+
+
+async def auto_approve_qualified_partials(
+    db: AsyncSession,
+    user: User,
+    company_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Scan and automatically mark active partial invoices as PAID if they meet configured shortfall limits."""
+    user_pct = user.partial_auto_accept_pct
+    user_amt = user.partial_auto_accept_amount
+
+    if user_pct is None and user_amt is None:
+        return {
+            "status": "skipped",
+            "message": "No custom shortfall limit configured. Please set a percent or amount limit first.",
+            "auto_approved_count": 0,
+            "approved_invoices": [],
+        }
+
+    # Fetch active partial invoices
+    scan_result = await scan_partial_matches(db=db, user_id=user.id, company_id=company_id)
+    active_invoices = scan_result.get("active_partial_invoices", [])
+
+    auto_approved = []
+    limit_desc = f"{user_pct}%" if user_pct is not None else f"${user_amt:.2f}"
+
+    for act in active_invoices:
+        inv_id = act["invoice_id"]
+        total_amt = float(act["total_amount"])
+        already_paid = float(act["already_paid"])
+        rem_balance = float(act["remaining_balance"])
+
+        is_qualified = False
+
+        # If already 0.00 or negative (overpaid/exact), always qualify
+        if rem_balance <= 0.01:
+            is_qualified = True
+        elif user_amt is not None and user_amt > 0:
+            if rem_balance <= user_amt:
+                is_qualified = True
+        elif user_pct is not None and user_pct > 0 and total_amt > 0:
+            shortfall_pct = (rem_balance / total_amt) * 100.0
+            if shortfall_pct <= user_pct:
+                is_qualified = True
+
+        if is_qualified:
+            try:
+                await approve_partial_complete(
+                    db=db,
+                    invoice_id=inv_id,
+                    user_id=user.id,
+                    company_id=company_id,
+                    notes=f"Auto-approved under CFO shortfall limit of {limit_desc}",
+                )
+                auto_approved.append({
+                    "invoice_id": inv_id,
+                    "invoice_number": act.get("invoice_number", f"INV-{inv_id:04d}"),
+                    "vendor_name": act.get("vendor_name", ""),
+                    "total_amount": total_amt,
+                    "already_paid": already_paid,
+                    "remaining_balance": rem_balance,
+                })
+            except Exception as e:
+                logger.warning("Could not auto-approve invoice #%s: %s", inv_id, e)
+
+    if auto_approved:
+        await db.commit()
+
+    return {
+        "status": "success",
+        "message": f"Successfully auto-approved {len(auto_approved)} partial invoice(s) as complete payment under {limit_desc} threshold.",
+        "auto_approved_count": len(auto_approved),
+        "approved_invoices": auto_approved,
     }

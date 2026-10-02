@@ -31,6 +31,7 @@ from sqlalchemy import func, select
 
 from database import AsyncSessionLocal
 from models import BankLedger, Invoice, InvoiceStatus, InvoiceTax
+from ai_entity_resolver import is_description_for_vendor_ai, resolve_vendors_with_ai, extract_party_from_description
 from shortfall_evaluator import evaluate_shortfall_5_layers, ShortfallEvaluationResult
 from payment_terms_service import process_payment_terms_reminders
 
@@ -47,87 +48,15 @@ _current_max_fee_amount: contextvars.ContextVar[Optional[float]] = contextvars.C
 
 
 # ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
 # 1. Multi-Provider LLM Configuration (AWS Bedrock -> Vercel AI SDK -> Fireworks)
 # ---------------------------------------------------------------------------
-def get_bedrock_client():
-    """Initializes and returns the boto3 bedrock-runtime client using AWS Bedrock SDK."""
-    try:
-        import boto3
-        region = os.getenv("AWS_REGION", "us-east-1").strip()
-        return boto3.client("bedrock-runtime", region_name=region)
-    except Exception as exc:
-        logger.warning("Could not initialize boto3 bedrock-runtime: %s", exc)
-        return None
-
-
-def get_bedrock_llm() -> Optional[ChatOpenAI]:
-    """Initialize ChatOpenAI targeting AWS Bedrock (model: openai.gpt-6-luna).
-
-    Uses AWS_KEY from .env targeting the AWS Bedrock OpenAI-compatible endpoint.
-    """
-    aws_key = os.getenv("AWS_KEY")
-    if not aws_key or not aws_key.strip():
-        return None
-    region = os.getenv("AWS_REGION", "us-east-1").strip()
-    model_name = os.getenv("AWS_BEDROCK_MODEL", "openai.gpt-6-luna").strip()
-    base_url = os.getenv(
-        "AWS_BEDROCK_BASE_URL",
-        f"https://bedrock-mantle.{region}.api.aws/v1"
-    ).strip()
-    return ChatOpenAI(
-        api_key=aws_key.strip(),
-        base_url=base_url,
-        model=model_name,
-        temperature=0.0,
-        timeout=60,
-        max_retries=1,
-    )
-
-
-def get_vercel_llm() -> Optional[ChatOpenAI]:
-    """Initialize ChatOpenAI configured with Vercel AI SDK Gateway (model: openai/gpt-6-luna).
-
-    Uses VERCEL_KEY from .env targeting https://ai-gateway.vercel.sh/v1.
-    """
-    vercel_key = os.getenv("VERCEL_KEY")
-    if not vercel_key or not vercel_key.strip():
-        return None
-    model_name = os.getenv("VERCEL_MODEL", "openai/gpt-6-luna").strip()
-    base_url = os.getenv("VERCEL_BASE_URL", "https://ai-gateway.vercel.sh/v1").strip()
-    return ChatOpenAI(
-        api_key=vercel_key.strip(),
-        base_url=base_url,
-        model=model_name,
-        temperature=0.0,
-        timeout=60,
-        max_retries=1,
-    )
-
-
-def get_fireworks_llm() -> Optional[ChatOpenAI]:
-    """Initialize ChatOpenAI configured with Fireworks AI endpoint (model: minimax-m3)."""
-    api_key = os.getenv("FIREWORKS_API_KEY")
-    if not api_key or api_key.strip() in ("", "your_fireworks_api_key_here"):
-        return None
-    model_name = os.getenv("FIREWORKS_MODEL", "accounts/fireworks/models/minimax-m3").strip()
-    return ChatOpenAI(
-        api_key=api_key.strip(),
-        base_url="https://api.fireworks.ai/inference/v1",
-        model=model_name,
-        temperature=0.0,
-        timeout=60,
-        max_retries=1,
-    )
-
-
-def get_react_llm() -> Optional[ChatOpenAI]:
-    """Returns the primary active LLM following the priority chain:
-    1. AWS Bedrock (openai.gpt-6-luna)
-    2. Vercel AI SDK Gateway (openai/gpt-6-luna)
-    3. Fireworks AI (minimax-m3)
-    """
-    return get_bedrock_llm() or get_vercel_llm() or get_fireworks_llm()
+from llm_provider import (
+    get_bedrock_client,
+    get_bedrock_llm,
+    get_vercel_llm,
+    get_fireworks_llm,
+    get_react_llm,
+)
 
 
 
@@ -549,27 +478,28 @@ When an invoice amount exceeds the received payment amount (Shortfall = Invoice 
   * Flat round amounts ($5, $10, $15, $20, $25, $30, $35, $40, $45, $50, $75, $100).
   * Standard percentages (0.5%, 1%, 1.5%, 2%, 2.5%, 3%) or transaction description mentions wire/ACH fee.
   IF signature matches -> Auto-accept as 'paid' with fee audit note.
-  ELSE -> Proceed to Layer 5.
-- **Layer 5: MULTI-TRANSACTION / SPLIT CHECK**:
-  IF shortfall is composed of multiple split transactions summing to invoice -> Route to human review for Split Matching approval.
-  ELSE -> EXCEPTION ('exception_human_review').
+- **Layer 5: SPLIT & MULTI-TRANSACTION ROUTING**:
+  In Phase 1, you MUST ONLY match 1 single invoice to 1 single bank transaction.
+  IF an invoice cannot be satisfied by any single bank transaction:
+  Flag it as 'exception_human_review'. Phase 2 Split Agent will automatically evaluate multi-transaction split combinations for same vendor.
+  NEVER attempt to combine multiple transactions into 'paid' during Phase 1.
 
 ### CRITICAL ANTI-DUPLICATE & TRANSACTION REUSE PROTECTION:
 1. Every bank ledger transaction can ONLY be matched ONCE to exactly ONE invoice.
-2. Once you call `update_status` with `matched_ledger_id=X`, bank transaction X is PERMANENTLY CONSUMED.
+2. Once you call `update_status` with `matched_ledger_id=X`, bank transaction X is PERMANENTLY CONSUMED and passed.
 3. NEVER attempt to match bank transaction X to another invoice!
-4. If multiple invoices have the same dollar amount and vendor name (e.g., two separate invoices for $7,100 from Datadog), you MUST find a SEPARATE, UNMATCHED bank transaction for each one.
-5. If there is only ONE bank transaction for $7,100, you can ONLY match ONE invoice to it. For the second invoice, you CANNOT reuse that transaction. You MUST update the second invoice to 'exception_human_review' with reasoning: 'Duplicate match exception: Bank Ledger #... is already reconciled with Invoice #... Missing second bank payment deposit of $7,100.00.'
+4. If multiple invoices have the same dollar amount and vendor name, you MUST find a SEPARATE, UNMATCHED bank transaction for each one.
+5. If there is only ONE bank transaction for that amount, you can ONLY match ONE invoice to it. For the second invoice, you CANNOT reuse that transaction.
 6. Reusing bank ledger IDs across multiple invoices causes critical accounting imbalances and will be REJECTED.
 {user_instructions_block}
-### Workflow & Autonomous Policy:
-1. Start by calling `get_pending_invoices()` to discover what needs processing. If no pending invoices exist, conclude with 0 processed.
-2. For EACH pending invoice returned:
-   - Call `search_ledger(vendor_keyword, approximate_amount)` with the vendor name or abbreviation and the invoice amount.
-   - Apply the 5-layer shortfall protocol and anti-duplicate rules.
-   - If an unmatched single transaction matches or passes the 5-layer fee protocol, call `update_status(invoice_id, status='paid', reasoning='...', matched_ledger_id=<id>)`.
-   - If no transaction matches, duplicate transaction attempted, or unexplained shortfall, call `update_status(invoice_id, status='exception_human_review', reasoning='...')`.
-   - MANDATORY POLICY: Combining multiple transactions into 'paid' without human approval is strictly forbidden.
+### Workflow & Two-Phase Reconciliation Policy:
+1. Start by calling `get_pending_invoices()` to discover what needs processing.
+2. Phase 1 Execution (1:1 Matching Only):
+   - For EACH pending invoice returned:
+     - Call `search_ledger(vendor_keyword, approximate_amount)` with the vendor name and amount.
+     - Check if an unmatched SINGLE transaction satisfies Layer 1-4 fee protocol.
+     - If matched, call `update_status(invoice_id, status='paid', reasoning='...', matched_ledger_id=<id>)`. That transaction is permanently consumed.
+     - If no single transaction matches, call `update_status(invoice_id, status='exception_human_review', reasoning='...')`.
 3. Every pending invoice MUST have its status updated to either 'paid' or 'exception_human_review'.
 4. Conclude with a clear summary table of total processed, paid, and exceptions.
 """
@@ -620,6 +550,15 @@ async def _fallback_reconciliation(
         ledger_res = await session.execute(ledger_query.order_by(BankLedger.id.asc()))
         available_ledgers = list(ledger_res.scalars().all())
 
+        # Batch resolve distinct vendors with AI upfront to eliminate per-transaction blocking LLM calls
+        distinct_vendors = sorted(list(set(item.get("vendor_name", "") for item in pending_invoices if item.get("vendor_name"))))
+        from ai_entity_resolver import extract_party_from_description, resolve_vendors_with_ai, load_historical_vendor_associations
+        await load_historical_vendor_associations(session, user_id)
+        distinct_parties = sorted(list(set(extract_party_from_description(l.description) for l in available_ledgers if l.description)))
+        distinct_parties = [p for p in distinct_parties if p and len(p) >= 3]
+        if distinct_vendors and distinct_parties:
+            await resolve_vendors_with_ai(distinct_vendors, distinct_parties)
+
         consumed_ledgers_in_run: Dict[int, int] = {}  # ledger_id -> matched_invoice_id
 
         for item in pending_invoices:
@@ -645,6 +584,8 @@ async def _fallback_reconciliation(
                     or (acronym and acronym in desc_lower)
                     or (vendor_normalized and vendor_normalized in desc_lower)
                 )
+                if not has_vendor:
+                    has_vendor = await is_description_for_vendor_ai(invoice.vendor_name, ledger.description or "")
 
                 if not (has_vendor or len(available_ledgers) == 1):
                     continue
@@ -739,10 +680,12 @@ async def _fallback_reconciliation(
                     invoice.reconciliation_date = None
                     invoice.payment_terms_days = None
                     reasoning = (
-                        f"AI Agent Flagged: Partial payment detected. Received ${partial_match.received_amount:.2f} "
-                        f"of expected ${inv_amt:.2f} in Bank Ledger #{partial_match.id} ('{partial_match.description}'). "
-                        f"Requires human intervention."
+                        f"Phase 1 Exception: Single transaction did not fully satisfy invoice (${inv_amt:,.2f}). "
+                        f"Unmatched deposit found in Bank Ledger #{partial_match.id} (${partial_match.received_amount:,.2f}). "
+                        f"Routed to Phase 2 Split Reconciliation for multi-transaction combination review."
                     )
+                    invoice.reasoning = reasoning
+                    invoice.resolution_notes = reasoning
                     exception_count += 1
                 elif invoice.ai_reconciliation_scheduled and invoice.reconciliation_date:
                     recon_date = invoice.reconciliation_date
@@ -800,11 +743,53 @@ async def _fallback_reconciliation(
 
         await session.commit()
 
+        # Phase 2: Automatically trigger AI Split Agent for exception invoices from THIS run
+        all_pending_ids = [p["id"] for p in pending_invoices]
+        exception_ids_this_run = [
+            p["id"] for p in pending_invoices
+            if (await session.get(Invoice, p["id"])).status != InvoiceStatus.PAID.value
+        ]
+        split_agent_summary = None
+        if exception_ids_this_run:
+            try:
+                from split_agent import run_split_agent
+                split_agent_summary = await run_split_agent(
+                    db=session,
+                    exception_invoice_ids=exception_ids_this_run,
+                    user_id=user_id,
+                    fee_pct=expected_fee_pct or 5.0,
+                    fee_ceiling=max_fee_amount or 100.0,
+                    special_instructions=special_instructions,
+                )
+                await session.commit()
+            except Exception as e:
+                logger.warning("Error running AI Split Agent in fallback reconciliation: %s", e)
+
         # Trigger automated payment terms reminder dispatch for overdue invoices
         try:
             await process_payment_terms_reminders(session=session, user_id=user_id)
         except Exception as e:
             logger.warning("Error running process_payment_terms_reminders in fallback: %s", e)
+
+        # Re-fetch processed invoices from session to update counts and details accurately
+        refreshed_res = await session.execute(select(Invoice).where(Invoice.id.in_(all_pending_ids)))
+        refreshed_invoices = list(refreshed_res.scalars().all())
+
+        paid_count = sum(1 for inv in refreshed_invoices if inv.status == InvoiceStatus.PAID.value)
+        exception_count = sum(1 for inv in refreshed_invoices if inv.status != InvoiceStatus.PAID.value)
+
+        details = [
+            {
+                "invoice_id": inv.id,
+                "invoice_number": inv.invoice_number,
+                "vendor_name": inv.vendor_name,
+                "amount": float(inv.amount),
+                "status": inv.status,
+                "matched_ledger_id": inv.matched_ledger_id,
+                "notes": inv.reasoning or inv.resolution_notes,
+            }
+            for inv in refreshed_invoices
+        ]
 
     return {
         "status": "completed",
@@ -815,6 +800,7 @@ async def _fallback_reconciliation(
         "total_processed": len(pending_invoices),
         "reconciled_paid_count": paid_count,
         "flagged_exception_count": exception_count,
+        "split_agent": split_agent_summary,
         "details": details,
     }
 
@@ -846,26 +832,6 @@ async def run_autonomous_agent(
     _current_special_instructions.set(special_instructions)
     _current_expected_fee_pct.set(expected_fee_pct)
     _current_max_fee_amount.set(max_fee_amount)
-
-    # 0. Pre-Reconciliation Tax Replacement: For tax-applied invoices, replace total amount with subtotal amount
-    async with AsyncSessionLocal() as session:
-        tax_inv_query = select(Invoice).where(
-            Invoice.tax_applied == True,
-            Invoice.status == InvoiceStatus.PENDING.value,
-        )
-        if user_id is not None and user_id not in (0, 1):
-            tax_inv_query = tax_inv_query.where(Invoice.user_id == user_id)
-        tax_res = await session.execute(tax_inv_query)
-        for tax_inv in tax_res.scalars().all():
-            tax_rec = await session.scalar(select(InvoiceTax).where(InvoiceTax.invoice_id == tax_inv.id))
-            if tax_rec and tax_rec.subtotal and tax_rec.subtotal > 0:
-                if abs(tax_inv.amount - tax_rec.subtotal) > 0.001:
-                    logger.info(
-                        "Tax Pre-Reconciliation: Replacing total $%.2f with subtotal $%.2f for Invoice #%d (%s)",
-                        tax_inv.amount, tax_rec.subtotal, tax_inv.id, tax_inv.invoice_number
-                    )
-                    tax_inv.amount = round(float(tax_rec.subtotal), 2)
-        await session.commit()
 
     # 1. Fetch current pending invoices count and IDs
     async with AsyncSessionLocal() as session:
@@ -906,6 +872,19 @@ async def run_autonomous_agent(
 
     pending_ids = [p["id"] for p in pending_invoices]
     logger.info("🤖 Identified %d pending invoice(s) to reconcile: %s", total_pending, pending_ids)
+
+    # Pre-resolve distinct vendors with AI batch call upfront to populate cache
+    try:
+        distinct_vendors = sorted(list(set(p.get("vendor_name", "") for p in pending_invoices if p.get("vendor_name"))))
+        from ai_entity_resolver import extract_party_from_description, resolve_vendors_with_ai
+        async with AsyncSessionLocal() as session:
+            l_res = await session.execute(select(BankLedger.description).where(BankLedger.is_matched.is_(False)))
+            distinct_parties = sorted(list(set(extract_party_from_description(d) for d in l_res.scalars().all() if d)))
+            distinct_parties = [p for p in distinct_parties if p and len(p) >= 3]
+            if distinct_vendors and distinct_parties:
+                await resolve_vendors_with_ai(distinct_vendors, distinct_parties)
+    except Exception as e:
+        logger.warning("Could not pre-resolve vendors with AI in autonomous agent: %s", e)
 
     # 2. Multi-tier LLM Agent execution with automatic failover:
     # Tier 1: AWS Bedrock (openai.gpt-6-luna)
@@ -1013,10 +992,15 @@ async def run_autonomous_agent(
                         inv.resolution_notes = inv.reasoning
                         exception_count += 1
                 else:
-                    # General invoice
+                    # General invoice: not matched 1:1, route to exception for Phase 2 Split Matching
+                    inv.status = InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value
                     inv.ai_reconciliation_scheduled = False
                     inv.reconciliation_date = None
                     inv.payment_terms_days = None
+                    if not inv.reasoning:
+                        inv.reasoning = f"AI ReAct Flagged: No single matching transaction found for ${float(inv.amount):,.2f}. Routed to Phase 2 Split Matching."
+                        inv.resolution_notes = inv.reasoning
+                    exception_count += 1
             elif inv.status == InvoiceStatus.PAID.value:
                 inv.ai_reconciliation_scheduled = False
                 inv.reconciliation_date = None
@@ -1033,7 +1017,38 @@ async def run_autonomous_agent(
                     inv.vendor_email = infer_vendor_email(inv.vendor_name)
                 inv.draft_email_content = None
 
-            details.append({
+        # Automatically trigger AI Split Agent for exception invoices from THIS reconciliation run only
+        exception_ids_this_run = [
+            inv.id for inv in processed_invoices
+            if inv.status != InvoiceStatus.PAID.value
+        ]
+        split_agent_summary = None
+        if exception_ids_this_run:
+            try:
+                from split_agent import run_split_agent
+                split_agent_summary = await run_split_agent(
+                    db=session,
+                    exception_invoice_ids=exception_ids_this_run,
+                    user_id=user_id,
+                    fee_pct=expected_fee_pct or 5.0,
+                    fee_ceiling=max_fee_amount or 100.0,
+                    special_instructions=special_instructions,
+                )
+            except Exception as e:
+                logger.warning("Error running AI Split Agent post-reconciliation: %s", e)
+
+        await session.commit()
+
+        # Re-fetch processed invoices from session to update counts and details accurately
+        refreshed_res = await session.execute(select(Invoice).where(Invoice.id.in_(pending_ids)))
+        refreshed_invoices = list(refreshed_res.scalars().all())
+
+        paid_count = sum(1 for inv in refreshed_invoices if inv.status == InvoiceStatus.PAID.value)
+        exception_count = sum(1 for inv in refreshed_invoices if inv.status != InvoiceStatus.PAID.value)
+
+        # Refresh details with any changes made by split agent (e.g. partial payment routing, reasoning)
+        details = [
+            {
                 "invoice_id": inv.id,
                 "invoice_number": inv.invoice_number,
                 "vendor_name": inv.vendor_name,
@@ -1041,9 +1056,9 @@ async def run_autonomous_agent(
                 "status": inv.status,
                 "matched_ledger_id": inv.matched_ledger_id,
                 "notes": inv.reasoning or inv.resolution_notes,
-            })
-
-        await session.commit()
+            }
+            for inv in refreshed_invoices
+        ]
 
         # Trigger automated payment terms reminder dispatch for overdue invoices
         try:
@@ -1060,6 +1075,7 @@ async def run_autonomous_agent(
         "total_processed": total_pending,
         "reconciled_paid_count": paid_count,
         "flagged_exception_count": exception_count,
+        "split_agent": split_agent_summary,
         "details": details,
     }
     logger.info("🎯 Autonomous reconciliation finished: %s", summary)

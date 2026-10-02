@@ -514,20 +514,27 @@ async def check_usage_limit(
     user = result.scalar_one_or_none()
 
     if not user:
-        # Create default user if missing in demo session
-        user = User(
-            id=uid,
-            email=current_user.get("email", f"user{uid}@synaptifi.com"),
-            full_name=current_user.get("full_name", "CFO User"),
-            role="cfo_admin",
-            current_plan_id="trial",
-            subscription_status="trialing",
-            trial_started_at=datetime.now(timezone.utc),
-            trial_ends_at=datetime.now(timezone.utc) + timedelta(days=3),
-        )
-        db.add(user)
-        await db.commit()
-        await db.refresh(user)
+        # Check if user with this email already exists
+        user_email = current_user.get("email")
+        if user_email:
+            res_by_email = await db.execute(select(User).where(User.email == user_email))
+            user = res_by_email.scalar_one_or_none()
+
+        if not user:
+            # Create default user if missing in demo session
+            user = User(
+                id=uid,
+                email=user_email or f"user{uid}@synaptifi.com",
+                full_name=current_user.get("full_name", "CFO User"),
+                role="cfo_admin",
+                current_plan_id="trial",
+                subscription_status="trialing",
+                trial_started_at=datetime.now(timezone.utc),
+                trial_ends_at=datetime.now(timezone.utc) + timedelta(days=3),
+            )
+            db.add(user)
+            await db.commit()
+            await db.refresh(user)
 
     now = datetime.now(timezone.utc)
 

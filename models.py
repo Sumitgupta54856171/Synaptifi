@@ -26,6 +26,7 @@ class InvoiceStatus(str, Enum):
     PAID = "paid"
     EXCEPTION_HUMAN_REVIEW = "exception_human_review"
     REJECTED = "rejected"
+    PARTIAL_PAYMENT = "partial_payment"
 
 
 class Invoice(Base):
@@ -61,8 +62,8 @@ class Invoice(Base):
         nullable=True,
     )
     matched_ledger_ids: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    reasoning: Mapped[Optional[str]] = mapped_column(String(2000), nullable=True)
-    resolution_notes: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    reasoning: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    resolution_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -92,6 +93,12 @@ class Invoice(Base):
     # Tax system fields
     tax_applied: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
 
+    # Split agent tracking fields
+    split_agent_checked: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False, index=True)
+    split_agent_fee_pct: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    split_agent_fee_ceiling: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    split_agent_instructions: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+
     # Relationships
     user: Mapped[Optional["User"]] = relationship(
         "User",
@@ -107,6 +114,7 @@ class Invoice(Base):
         "BankLedger",
         foreign_keys=[matched_ledger_id],
         lazy="selectin",
+        post_update=True,
     )
     tax_details: Mapped[Optional["InvoiceTax"]] = relationship(
         "InvoiceTax",
@@ -172,6 +180,7 @@ class BankLedger(Base):
     description: Mapped[str] = mapped_column(String(500), nullable=False)
     # Production audit fields
     is_matched: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    split_agent_checked: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False, index=True)
     matched_invoice_id: Mapped[Optional[int]] = mapped_column(
         Integer,
         ForeignKey("invoices.id", ondelete="SET NULL"),
@@ -212,6 +221,7 @@ class BankLedger(Base):
         "Invoice",
         foreign_keys=[matched_invoice_id],
         lazy="selectin",
+        post_update=True,
     )
 
     def __repr__(self) -> str:
@@ -317,6 +327,14 @@ class User(Base):
     trial_started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     trial_ends_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     subscription_current_period_end: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Split reconciliation automated approval preferences
+    split_auto_accept_pct: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    split_auto_accept_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+
+    # Partial reconciliation automated approval preferences
+    partial_auto_accept_pct: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    partial_auto_accept_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
 
     # Relationships
     usage_trackers: Mapped[list["UsageTracker"]] = relationship(
@@ -1061,6 +1079,26 @@ class FraudDetectionRecord(Base):
 
     def __repr__(self) -> str:
         return f"<FraudDetectionRecord(id={self.id}, vendor='{self.vendor_name}', status='{self.status}', risk='{self.risk_level}')>"
+
+
+class VendorAssociationHistory(Base):
+    """Tracks verified relationships between invoice vendors and bank transaction party names.
+    Populated upon human approval (Sigma) in Phase 5, and leveraged by Phase 2 and Phase 4.
+    """
+    __tablename__ = "vendor_association_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
+    vendor_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    bank_party_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    verified_by_user_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    source_invoice_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    user_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    company_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    def __repr__(self) -> str:
+        return f"<VendorAssociationHistory(id={self.id}, vendor='{self.vendor_name}', bank_party='{self.bank_party_name}')>"
 
 
 

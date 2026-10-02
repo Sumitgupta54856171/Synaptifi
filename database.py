@@ -135,6 +135,12 @@ async def init_db() -> None:
             await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_users_razorpay_subscription ON users(razorpay_subscription_id);"))
             await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_users_plan_status ON users(current_plan_id, subscription_status);"))
 
+            # Auto-acceptance tolerance limits migration
+            await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS split_auto_accept_pct DOUBLE PRECISION;"))
+            await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS split_auto_accept_amount DOUBLE PRECISION;"))
+            await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS partial_auto_accept_pct DOUBLE PRECISION;"))
+            await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS partial_auto_accept_amount DOUBLE PRECISION;"))
+
             # Multi-company and Stripe subscriptions migration
             await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS stripe_customer_id VARCHAR(100);"))
             await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS stripe_subscription_id VARCHAR(100);"))

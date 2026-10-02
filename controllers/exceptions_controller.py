@@ -213,7 +213,7 @@ async def resolve_exception(
                     continue
 
             # Anti-Double-Spend Guard: Check if transaction is ALREADY matched to ANOTHER invoice
-            if l_entry.is_matched and l_entry.matched_invoice_id and l_entry.matched_invoice_id != invoice.id:
+            if (l_entry.is_matched or l_entry.matched_invoice_id is not None) and l_entry.matched_invoice_id != invoice.id:
                 conflicts.append(
                     f"Bank Ledger #{l_entry.id} (${l_entry.received_amount:,.2f}) is already matched to Invoice #{l_entry.matched_invoice_id}"
                 )
@@ -249,6 +249,23 @@ async def resolve_exception(
                 if led_rec:
                     led_rec.is_matched = True
                     led_rec.matched_invoice_id = invoice.id
+                    try:
+                        from ai_entity_resolver import extract_party_from_description
+                        from models import VendorAssociationHistory
+                        party = extract_party_from_description(led_rec.description or "")
+                        if party and party.upper() != invoice.vendor_name.upper():
+                            assoc = VendorAssociationHistory(
+                                vendor_name=invoice.vendor_name.strip(),
+                                bank_party_name=party.strip(),
+                                verified_by_user_id=uid,
+                                source_invoice_id=invoice.id,
+                                notes=payload.notes or "Approved via CFO Exception Review",
+                                user_id=uid,
+                                company_id=invoice.company_id,
+                            )
+                            db.add(assoc)
+                    except Exception as e:
+                        logger.warning("Could not record vendor association: %s", e)
             invoice.matched_ledger_id = ledger_ids_to_match[0]
             if len(ledger_ids_to_match) > 1:
                 invoice.matched_ledger_ids = json.dumps(ledger_ids_to_match)
@@ -423,7 +440,7 @@ async def accept_exception_partial_match(
     chosen_ledgers: List[BankLedger] = []
     accumulated = 0.0
     for led in selected_ledgers:
-        if led.is_matched and led.matched_invoice_id and led.matched_invoice_id != invoice.id:
+        if (led.is_matched or led.matched_invoice_id is not None) and led.matched_invoice_id != invoice.id:
             continue
         amt = float(led.received_amount)
         if accumulated + amt < inv_amt:

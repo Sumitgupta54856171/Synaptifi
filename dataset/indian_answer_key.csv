@@ -1,0 +1,101 @@
+invoice_id,vendor_name,scenario,k_transactions,expected_status,total_amount,received_total,variance
+3457/26-27,Office Supplies Co,3way_exact_split,3,paid,217697.81,217697.81,0.0
+INV-2026-77234,Snowflake Inc,3way_exact_split,3,paid,37794.91,37794.91,0.0
+INV-2026-71339,Slack Technologies,3way_exact_split,3,paid,147623.81,147623.81,0.0
+ASIPL/INV/88609,Adobe Systems,3way_exact_split,3,paid,81270.65,81270.65,0.0
+INV-2026-83635,Notion Labs,3way_exact_split,3,paid,91361.55,91361.55,0.0
+SFI-836861,Salesforce,3way_exact_split,3,paid,152951.64,152951.64,0.0
+INV-2026-13421,Deel HR,3way_exact_split,3,paid,68914.66,68914.66,0.0
+INV-2026-57682,Snowflake Inc,3way_exact_split,3,paid,171019.63,171019.63,0.0
+AISPL/887476/26-27,AWS,3way_exact_split,3,paid,55807.06,55807.06,0.0
+INV-2026-22133,HubSpot,3way_exact_split,3,paid,203790.26,203790.26,0.0
+INV-2026-48245,Zoom Communications,3way_exact_split,3,paid,216317.09,216317.09,0.0
+INV-2026-90334,Datadog APM,3way_exact_split,3,paid,148913.05,148913.05,0.0
+INV-2026-43598,Notion Labs,3way_exact_split,3,paid,50429.68,50429.68,0.0
+7454/26-27,Office Supplies Co,3way_exact_split,3,paid,135061.46,135061.46,0.0
+INV-2026-61198,Datadog APM,3way_exact_split,3,paid,115281.19,115281.19,0.0
+INV-2026-86981,Zoom Communications,3way_exact_split,3,paid,78573.5,78573.5,0.0
+INV-2026-45662,Twilio Inc,3way_exact_split,3,paid,187394.45,187394.45,0.0
+INV-2026-87676,Zoom Communications,3way_exact_split,3,paid,116061.47,116061.47,0.0
+INV-2026-62671,Snowflake Inc,3way_exact_split,3,paid,155398.61,155398.61,0.0
+INV-2026-93750,Slack Technologies,3way_exact_split,3,paid,151199.98,151199.98,0.0
+INV-2026-59458,Zendesk,4way_exact_split,4,paid,107287.88,107287.88,0.0
+7080/26-27,Marketing Agency X,4way_exact_split,4,paid,90679.27,90679.27,0.0
+INV-2026-51112,GitHub Inc,4way_exact_split,4,paid,188418.53,188418.53,0.0
+INV-2026-18638,Dropbox Business,4way_exact_split,4,paid,137049.12,137049.12,0.0
+ASIPL/INV/84555,Adobe Systems,4way_exact_split,4,paid,120605.92,120605.92,0.0
+INV-2026-40729,Dropbox Business,4way_exact_split,4,paid,226779.71,226779.71,0.0
+INV-2026-36596,Deel HR,4way_exact_split,4,paid,52365.48,52365.48,0.0
+GCI-4574121,Google Cloud,4way_exact_split,4,paid,252643.42,252643.42,0.0
+6007/26-27,Office Supplies Co,4way_exact_split,4,paid,258578.71,258578.71,0.0
+AISPL/453485/26-27,AWS,4way_exact_split,4,paid,265915.08,265915.08,0.0
+INV-2026-68535,Okta Security,5way_exact_split,5,paid,191336.95,191336.95,0.0
+INV-2026-72765,Notion Labs,5way_exact_split,5,paid,183694.07,183694.07,0.0
+INV-2026-45358,GitHub Inc,5way_exact_split,5,paid,156255.13,156255.13,0.0
+INV-2026-22324,Rippling,5way_exact_split,5,paid,147555.8,147555.8,0.0
+4367/26-27,Marketing Agency X,5way_exact_split,5,paid,113908.76,113908.76,0.0
+INV-2026-68882,Zoom Communications,5way_exact_split,5,paid,266561.09,266561.09,0.0
+INV-2026-28313,Dropbox Business,5way_exact_split,5,paid,286019.79,286019.79,0.0
+INV-2026-59706,Figma Inc,5way_exact_split,5,paid,157191.96,157191.96,0.0
+INV-2026-75167,Cloudflare,7way_exact_split,7,paid,214661.03,214661.03,0.0
+INV-2026-15223,Figma Inc,7way_exact_split,7,paid,100342.96,100342.96,0.0
+INV-2026-33171,Datadog APM,7way_exact_split,7,paid,231612.2,231612.2,0.0
+FW-949779,Freshworks,7way_exact_split,7,paid,198132.91,198132.91,0.0
+INV-2026-46921,Okta Security,7way_exact_split,7,paid,129686.6,129686.6,0.0
+INV-2026-66455,Rippling,8way_exact_split,8,paid,352909.36,352909.36,0.0
+INV-2026-89380,Atlassian,8way_exact_split,8,paid,162189.04,162189.04,0.0
+INV-2026-40914,Twilio Inc,8way_exact_split,8,paid,328807.6,328807.6,0.0
+INV-2026-77513,Okta Security,8way_exact_split,8,paid,277061.48,277061.48,0.0
+INV-2026-62501,Dropbox Business,3way_shortfall_3pct,3,exception_partial_should_NOT_auto_match,94176.12,91139.11,3037.01
+GCI-4649869,Google Cloud,3way_shortfall_3pct,3,exception_partial_should_NOT_auto_match,108088.23,104318.53,3769.7
+INV-2026-52604,Datadog APM,3way_shortfall_3pct,3,exception_partial_should_NOT_auto_match,137400.91,133279.95,4120.96
+INV-2026-69682,Linode,3way_shortfall_3pct,3,exception_partial_should_NOT_auto_match,43186.4,41812.05,1374.35
+INV-2026-97282,Atlassian,3way_shortfall_3pct,3,exception_partial_should_NOT_auto_match,109348.38,105675.15,3673.23
+INV-2026-60032,Notion Labs,3way_shortfall_3pct,3,exception_partial_should_NOT_auto_match,90883.7,88419.03,2464.67
+INV-2026-48412,GitHub Inc,3way_shortfall_3pct,3,exception_partial_should_NOT_auto_match,70258.4,68208.01,2050.39
+INV-2026-96838,Dropbox Business,3way_shortfall_3pct,3,exception_partial_should_NOT_auto_match,135104.85,131434.1,3670.75
+INV-2026-17133,Datadog APM,3way_shortfall_3pct,3,exception_partial_should_NOT_auto_match,97682.24,95226.15,2456.09
+INV-2026-40194,Twilio Inc,3way_shortfall_3pct,3,exception_partial_should_NOT_auto_match,139082.6,134440.22,4642.38
+6889/26-27,Office Supplies Co,3way_bank_fee_should_auto_match,3,paid_with_fee_tolerance,41348.54,41329.45,19.09
+INV-2026-16492,Stripe Payments,3way_bank_fee_should_auto_match,3,paid_with_fee_tolerance,89090.8,89071.45,19.35
+INV-2026-39230,Okta Security,3way_bank_fee_should_auto_match,3,paid_with_fee_tolerance,48482.54,48456.12,26.42
+INV-2026-94215,Snowflake Inc,3way_bank_fee_should_auto_match,3,paid_with_fee_tolerance,154545.53,154534.93,10.6
+INV-2026-64290,Deel HR,3way_bank_fee_should_auto_match,3,paid_with_fee_tolerance,57841.32,57828.85,12.47
+INV-2026-15348,Slack Technologies,3way_bank_fee_should_auto_match,3,paid_with_fee_tolerance,141807.51,141793.0,14.51
+INV-2026-46473,Dropbox Business,3way_bank_fee_should_auto_match,3,paid_with_fee_tolerance,79003.18,78970.0,33.18
+INV-2026-56335,Snowflake Inc,3way_bank_fee_should_auto_match,3,paid_with_fee_tolerance,77700.19,77694.71,5.48
+INV-2026-29330,Datadog APM,3way_bank_fee_should_auto_match,3,paid_with_fee_tolerance,114301.37,114288.4,12.97
+INV-2026-72907,HubSpot,3way_bank_fee_should_auto_match,3,paid_with_fee_tolerance,140246.12,140225.5,20.62
+INV-2026-41276,Dropbox Business,single_exact_baseline,1,paid,72001.35,72001.35,0.0
+GCI-1461714,Google Cloud,single_exact_baseline,1,paid,38943.71,38943.71,0.0
+INV-2026-32017,Twilio Inc,single_exact_baseline,1,paid,78248.77,78248.77,0.0
+GCI-1751328,Google Cloud,single_exact_baseline,1,paid,51549.13,51549.13,0.0
+INV-2026-40067,Twilio Inc,single_exact_baseline,1,paid,83901.35,83901.35,0.0
+INV-2026-87527,Dropbox Business,single_exact_baseline,1,paid,43728.88,43728.88,0.0
+INV-2026-69404,HubSpot,single_exact_baseline,1,paid,5686.88,5686.88,0.0
+4286/26-27,Office Supplies Co,single_exact_baseline,1,paid,35421.63,35421.63,0.0
+INV-2026-22097,Snowflake Inc,single_exact_baseline,1,paid,39714.51,39714.51,0.0
+INV-2026-44364,Snowflake Inc,single_exact_baseline,1,paid,74571.26,74571.26,0.0
+FW-931728,Freshworks,single_exact_baseline,1,paid,3658.32,3658.32,0.0
+2377/26-27,Acme Hardware,single_exact_baseline,1,paid,12697.92,12697.92,0.0
+INV-2026-93633,Zoom Communications,single_exact_baseline,1,paid,24695.09,24695.09,0.0
+INV-2026-81043,Linode,single_exact_baseline,1,paid,79961.65,79961.65,0.0
+INV-2026-42681,Dropbox Business,single_exact_baseline,1,paid,36772.01,36772.01,0.0
+2169/26-27,Acme Hardware,single_exact_baseline,1,paid,53221.28,53221.28,0.0
+GCI-8103075,Google Cloud,single_exact_baseline,1,paid,40741.92,40741.92,0.0
+INV-2026-85509,HubSpot,single_exact_baseline,1,paid,82928.8,82928.8,0.0
+INV-2026-82543,Zoom Communications,single_exact_baseline,1,paid,65602.88,65602.88,0.0
+INV-2026-38653,Figma Inc,single_exact_baseline,1,paid,51664.33,51664.33,0.0
+INV-2026-23779,Stripe Payments,single_exact_baseline,1,paid,30464.78,30464.78,0.0
+INV-2026-55591,Rippling,single_exact_baseline,1,paid,60353.22,60353.22,0.0
+INV-2026-20147,Stripe Payments,single_exact_baseline,1,paid,32626.77,32626.77,0.0
+INV-2026-81460,Linode,single_exact_baseline,1,paid,19112.94,19112.94,0.0
+INV-2026-45442,Snowflake Inc,single_exact_baseline,1,paid,8618.68,8618.68,0.0
+INV-2026-73069,HubSpot,single_exact_baseline,1,paid,49707.98,49707.98,0.0
+SFI-674492,Salesforce,single_exact_baseline,1,paid,28496.4,28496.4,0.0
+5722/26-27,TechCorp India,single_exact_baseline,1,paid,75314.32,75314.32,0.0
+2829/26-27,Marketing Agency X,single_exact_baseline,1,paid,51476.49,51476.49,0.0
+INV-2026-79759,Snowflake Inc,single_exact_baseline,1,paid,74178.88,74178.88,0.0
+INV-2026-88570,Twilio Inc,single_exact_baseline,1,paid,42662.94,42662.94,0.0
+INV-2026-88706,Snowflake Inc,single_exact_baseline,1,paid,40778.08,40778.08,0.0
+4263/26-27,Office Supplies Co,single_exact_baseline,1,paid,86178.97,86178.97,0.0

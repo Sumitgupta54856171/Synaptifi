@@ -48,6 +48,7 @@ export function InvoiceFilters({
             <option value="all">All Invoices</option>
             <option value="pending">Pending</option>
             <option value="paid">Paid</option>
+            <option value="partial_payment">Partial Payment</option>
             <option value="exception_human_review">Exceptions</option>
             <option value="rejected">Rejected</option>
           </select>
