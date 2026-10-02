@@ -213,7 +213,7 @@ async def resolve_exception(
                     continue
 
             # Anti-Double-Spend Guard: Check if transaction is ALREADY matched to ANOTHER invoice
-            if l_entry.is_matched and l_entry.matched_invoice_id and l_entry.matched_invoice_id != invoice.id:
+            if (l_entry.is_matched or l_entry.matched_invoice_id is not None) and l_entry.matched_invoice_id != invoice.id:
                 conflicts.append(
                     f"Bank Ledger #{l_entry.id} (${l_entry.received_amount:,.2f}) is already matched to Invoice #{l_entry.matched_invoice_id}"
                 )
@@ -440,7 +440,7 @@ async def accept_exception_partial_match(
     chosen_ledgers: List[BankLedger] = []
     accumulated = 0.0
     for led in selected_ledgers:
-        if led.is_matched and led.matched_invoice_id and led.matched_invoice_id != invoice.id:
+        if (led.is_matched or led.matched_invoice_id is not None) and led.matched_invoice_id != invoice.id:
             continue
         amt = float(led.received_amount)
         if accumulated + amt < inv_amt:

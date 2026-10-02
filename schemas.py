@@ -523,6 +523,22 @@ class SplitSettingsResponse(BaseModel):
     message: Optional[str] = None
 
 
+class ApproveVendorPatternRequest(BaseModel):
+    vendor_name: str = Field(..., description="Invoice vendor name, e.g. 'GitHub Inc'")
+    bank_party_name: str = Field(..., description="Bank transaction party name, e.g. 'MICROSOFT CORPORATION INDIA PVT LTD'")
+    source_invoice_id: Optional[int] = Field(default=None, description="Optional invoice ID source of verification")
+    notes: Optional[str] = Field(default=None, description="Optional audit notes")
+
+
+class ApproveVendorPatternResponse(BaseModel):
+    status: str
+    message: str
+    association_id: int
+    vendor_name: str
+    bank_party_name: str
+
+
+
 # ---------------------------------------------------------
 # Partial Payment Reconciliation Schemas
 # ---------------------------------------------------------

@@ -1,5 +1,6 @@
 """controllers/reconciliation_controller.py - AI agent reconciliation, multi-match split payments, and partial matching."""
 
+import json
 import logging
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -9,11 +10,12 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent import AgentState, agent_graph, run_autonomous_agent
+from ai_entity_resolver import extract_party_from_description, load_historical_vendor_associations
 from auth import get_current_user, get_user_id, verify_clerk_token
 from billing_service import require_feature
 from database import get_db
 from email_service import is_gmail_configured, send_real_gmail
-from models import BankLedger, Company, Invoice, InvoiceStatus, User
+from models import BankLedger, Company, Invoice, InvoiceStatus, User, VendorAssociationHistory
 from multi_reconciler import apply_multi_match, find_multi_matches_for_invoices
 from partial_reconciler import (
     accept_partial_match,
@@ -33,6 +35,8 @@ from schemas import (
     ApplyMultiMatchResponse,
     ApprovePartialCompleteRequest,
     ApprovePartialCompleteResponse,
+    ApproveVendorPatternRequest,
+    ApproveVendorPatternResponse,
     AutoApproveQualifiedPartialsResponse,
     PartialSettingsUpdateRequest,
     PartialSettingsResponse,
@@ -259,6 +263,86 @@ async def get_pre_identified_split_candidates(
     candidates = []
     for inv in invoices:
         reasoning_text = f"{inv.reasoning or ''} {inv.resolution_notes or ''}"
+        inv_amount = round(float(inv.amount), 2)
+
+        # Check if structured combinations were saved in inv.matched_ledger_ids (e.g. Phase 5 all combinations)
+        structured_combos: List[List[int]] = []
+        if inv.matched_ledger_ids:
+            try:
+                parsed = json.loads(inv.matched_ledger_ids)
+                if isinstance(parsed, dict) and "combinations" in parsed and isinstance(parsed["combinations"], list):
+                    for c in parsed["combinations"]:
+                        if isinstance(c, list) and len(c) >= 2:
+                            structured_combos.append([int(x) for x in c])
+                elif isinstance(parsed, list):
+                    if len(parsed) >= 2 and all(isinstance(x, (int, str)) for x in parsed):
+                        structured_combos.append([int(x) for x in parsed])
+                    elif all(isinstance(x, list) for x in parsed):
+                        for c in parsed:
+                            if isinstance(c, list) and len(c) >= 2:
+                                structured_combos.append([int(x) for x in c])
+            except Exception:
+                pass
+
+        if structured_combos:
+            # Multi-combination support (Phase 5 all combinations)
+            all_ledger_ids = list({lid for combo in structured_combos for lid in combo})
+            ledger_res = await db.execute(
+                select(BankLedger).where(BankLedger.id.in_(all_ledger_ids))
+            )
+            ledger_map = {l.id: l for l in ledger_res.scalars().all()}
+
+            total_combos = len(structured_combos)
+            valid_combos_for_inv = []
+            for c_idx, combo_ids in enumerate(structured_combos, 1):
+                combo_ledgers = [
+                    ledger_map[lid] for lid in combo_ids 
+                    if lid in ledger_map and not ledger_map[lid].is_matched and ledger_map[lid].matched_invoice_id is None
+                ]
+                if len(combo_ledgers) < 2 or len(combo_ledgers) < len(combo_ids):
+                    continue
+
+                total_ledger_amount = round(sum(float(l.received_amount) for l in combo_ledgers), 2)
+                shortfall = round(inv_amount - total_ledger_amount, 2)
+                shortfall_pct = round((shortfall / inv_amount * 100), 2) if inv_amount > 0 else 0.0
+                coverage_pct = round((total_ledger_amount / inv_amount * 100), 1) if inv_amount > 0 else 0.0
+
+                # Strict requirement: shortfall must be <= 10.0%
+                if shortfall > 0 and shortfall_pct > 10.0:
+                    continue
+                if shortfall < 0 and abs(shortfall_pct) > 10.0:
+                    continue
+
+                valid_combos_for_inv.append({
+                    "candidate_id": f"{inv.id}-combo-{c_idx}",
+                    "invoice_id": inv.id,
+                    "invoice_number": inv.invoice_number,
+                    "vendor_name": inv.vendor_name,
+                    "invoice_amount": inv_amount,
+                    "total_ledger_amount": total_ledger_amount,
+                    "shortfall": shortfall,
+                    "coverage_pct": coverage_pct,
+                    "status": inv.status,
+                    "reasoning": reasoning_text.strip()[:400],
+                    "confidence": 90,
+                    "match_type": "PRE_IDENTIFIED_SPLIT",
+                    "requires_human_review": True,
+                    "combination_index": c_idx,
+                    "total_combinations": total_combos,
+                    "transactions": [
+                        {
+                            "id": l.id,
+                            "amount": round(float(l.received_amount), 2),
+                            "transaction_date": str(l.transaction_date),
+                            "description": l.description or "",
+                            "is_matched": l.is_matched,
+                            "party_name": extract_party_from_description(l.description or ""),
+                        }
+                        for l in combo_ledgers
+                    ],
+                })
+            candidates.extend(valid_combos_for_inv)
+            continue
 
         # Extract all Ledger IDs from reasoning — agent writes both:
         #   "Ledger #4755 ($3,551.77) and #4756 ($3,865.07)"
@@ -289,11 +373,16 @@ async def get_pre_identified_split_candidates(
                 if _is_ledger_strictly_for_invoice(l, inv)
             ]
 
+        # Strictly exclude any transaction that is already matched or consumed
+        ledger_entries = [
+            l for l in ledger_entries
+            if not l.is_matched and l.matched_invoice_id is None
+        ]
+
         # Must have 2 or more actual bank ledger records
         if len(ledger_entries) < 2:
             continue
 
-        inv_amount = round(float(inv.amount), 2)
         total_ledger_amount = round(sum(float(l.received_amount) for l in ledger_entries), 2)
         shortfall = round(inv_amount - total_ledger_amount, 2)
         shortfall_pct = round((shortfall / inv_amount * 100), 2) if inv_amount > 0 else 0.0
@@ -303,8 +392,11 @@ async def get_pre_identified_split_candidates(
         # Candidates with shortfall > 10% belong in Partial Payment queue
         if shortfall > 0 and shortfall_pct > 10.0:
             continue
+        if shortfall < 0 and abs(shortfall_pct) > 10.0:
+            continue
 
         candidates.append({
+            "candidate_id": f"{inv.id}-combo-1",
             "invoice_id": inv.id,
             "invoice_number": inv.invoice_number,
             "vendor_name": inv.vendor_name,
@@ -317,6 +409,8 @@ async def get_pre_identified_split_candidates(
             "confidence": 90,
             "match_type": "PRE_IDENTIFIED_SPLIT",
             "requires_human_review": True,
+            "combination_index": 1,
+            "total_combinations": 1,
             "transactions": [
                 {
                     "id": l.id,
@@ -324,6 +418,7 @@ async def get_pre_identified_split_candidates(
                     "transaction_date": str(l.transaction_date),
                     "description": l.description or "",
                     "is_matched": l.is_matched,
+                    "party_name": extract_party_from_description(l.description or ""),
                 }
                 for l in ledger_entries
             ],
@@ -466,6 +561,77 @@ async def reject_split_candidate(
         invoice_id=inv.id,
         invoice_status=inv.status,
     )
+
+
+@router.post(
+    "/api/reconciliation/vendor-association/approve-pattern",
+    response_model=ApproveVendorPatternResponse,
+    tags=["Vendor Association", "Multi-Transaction Reconciliation"],
+    summary="Approve and record a vendor-to-bank-party pattern in VendorAssociationHistory",
+)
+async def approve_vendor_pattern_endpoint(
+    payload: ApproveVendorPatternRequest,
+    current_user: Optional[Dict[str, Any]] = Depends(verify_clerk_token),
+    db: AsyncSession = Depends(get_db),
+):
+    """Save an approved vendor <-> bank transaction party relationship into VendorAssociationHistory.
+    Immediately refreshes in-memory dynamic vendor cache across all reconciliation phases.
+    """
+    uid = get_user_id(current_user)
+    v_clean = payload.vendor_name.strip()
+    p_clean = payload.bank_party_name.strip()
+
+    if not v_clean or not p_clean:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Vendor name and bank party name must both be provided.",
+        )
+
+    existing_stmt = select(VendorAssociationHistory).where(
+        VendorAssociationHistory.vendor_name.ilike(v_clean),
+        VendorAssociationHistory.bank_party_name.ilike(p_clean),
+    )
+    if uid is not None:
+        existing_stmt = existing_stmt.where(
+            or_(VendorAssociationHistory.user_id == uid, VendorAssociationHistory.user_id.is_(None))
+        )
+    existing_res = await db.execute(existing_stmt)
+    assoc = existing_res.scalars().first()
+
+    if not assoc:
+        assoc = VendorAssociationHistory(
+            vendor_name=v_clean,
+            bank_party_name=p_clean,
+            verified_by_user_id=uid,
+            source_invoice_id=payload.source_invoice_id,
+            notes=payload.notes or f"Verified pattern '{p_clean}' -> '{v_clean}' by user approval in Split Reconciliation.",
+            user_id=uid,
+        )
+        db.add(assoc)
+        await db.commit()
+        await db.refresh(assoc)
+    else:
+        assoc.verified_by_user_id = uid
+        if payload.source_invoice_id:
+            assoc.source_invoice_id = payload.source_invoice_id
+        if payload.notes:
+            assoc.notes = payload.notes
+        await db.commit()
+        await db.refresh(assoc)
+
+    # Immediately reload verified associations into ai_entity_resolver runtime cache!
+    await load_historical_vendor_associations(db, user_id=uid)
+
+    logger.info("Successfully approved vendor pattern: %s <-> %s (id=%s)", v_clean, p_clean, assoc.id)
+
+    return ApproveVendorPatternResponse(
+        status="success",
+        message=f"Verified relationship '{p_clean}' ↔ '{v_clean}' recorded and loaded into reconciliation phases.",
+        association_id=assoc.id,
+        vendor_name=v_clean,
+        bank_party_name=p_clean,
+    )
+
 
 
 @router.get(
@@ -619,7 +785,7 @@ async def auto_accept_qualified_splits(
             select(BankLedger).where(BankLedger.id.in_(ledger_ids))
         )
         current_ledgers = list(ledger_check.scalars().all())
-        if any(l.is_matched for l in current_ledgers) or len(current_ledgers) != len(ledger_ids):
+        if any(l.is_matched or l.matched_invoice_id is not None for l in current_ledgers) or len(current_ledgers) != len(ledger_ids):
             continue
 
         try:

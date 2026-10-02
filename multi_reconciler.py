@@ -196,7 +196,10 @@ async def find_multi_matches_for_invoices(
     invoices = list(inv_res.scalars().all())
 
     # 2. Fetch all unmatched bank ledger entries
-    ledger_query = select(BankLedger).where(BankLedger.is_matched.is_(False))
+    ledger_query = select(BankLedger).where(
+        BankLedger.is_matched.is_(False),
+        BankLedger.matched_invoice_id.is_(None),
+    )
     if user_id is not None:
         ledger_query = ledger_query.where(BankLedger.user_id == user_id)
     ledger_query = ledger_query.order_by(
@@ -623,7 +626,7 @@ async def apply_multi_match(
 
     # SECTION 13: Transaction Reuse Protection
     for l in ledgers:
-        if l.is_matched:
+        if l.is_matched or l.matched_invoice_id is not None:
             raise ValueError(f"Bank ledger transaction #{l.id} is already matched to another invoice.")
 
     # 3. Sum & difference check

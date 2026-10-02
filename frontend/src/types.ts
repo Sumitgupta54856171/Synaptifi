@@ -1,4 +1,4 @@
-export type InvoiceStatusType = 'pending' | 'paid' | 'exception_human_review' | 'rejected'
+export type InvoiceStatusType = 'pending' | 'paid' | 'exception_human_review' | 'rejected' | 'partial_payment'
 
 export interface Invoice {
   id: number
@@ -338,9 +338,11 @@ export interface PreIdentifiedSplitTransaction {
   transaction_date: string
   description: string
   is_matched: boolean
+  party_name?: string
 }
 
 export interface PreIdentifiedSplitCandidate {
+  candidate_id?: string
   invoice_id: number
   invoice_number?: string
   vendor_name: string
@@ -353,7 +355,24 @@ export interface PreIdentifiedSplitCandidate {
   confidence: number
   match_type: string
   requires_human_review: boolean
+  combination_index?: number
+  total_combinations?: number
   transactions: PreIdentifiedSplitTransaction[]
+}
+
+export interface ApproveVendorPatternRequest {
+  vendor_name: string
+  bank_party_name: string
+  source_invoice_id?: number
+  notes?: string
+}
+
+export interface ApproveVendorPatternResponse {
+  status: string
+  message: string
+  association_id: number
+  vendor_name: string
+  bank_party_name: string
 }
 
 export interface SplitSettings {

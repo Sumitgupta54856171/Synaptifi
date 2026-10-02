@@ -62,8 +62,8 @@ class Invoice(Base):
         nullable=True,
     )
     matched_ledger_ids: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    reasoning: Mapped[Optional[str]] = mapped_column(String(2000), nullable=True)
-    resolution_notes: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    reasoning: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    resolution_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -114,6 +114,7 @@ class Invoice(Base):
         "BankLedger",
         foreign_keys=[matched_ledger_id],
         lazy="selectin",
+        post_update=True,
     )
     tax_details: Mapped[Optional["InvoiceTax"]] = relationship(
         "InvoiceTax",
@@ -220,6 +221,7 @@ class BankLedger(Base):
         "Invoice",
         foreign_keys=[matched_invoice_id],
         lazy="selectin",
+        post_update=True,
     )
 
     def __repr__(self) -> str:

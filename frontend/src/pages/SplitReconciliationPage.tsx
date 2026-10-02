@@ -29,6 +29,7 @@ import {
   useSplitSettings,
   useUpdateSplitSettingsMutation,
   useAutoAcceptQualifiedMutation,
+  useApproveVendorPatternMutation,
   SPLIT_RECONCILIATION_QUERY_KEYS,
 } from '../hooks/useSplitReconciliation'
 import {
@@ -58,12 +59,13 @@ export function SplitReconciliationPage() {
 
   const applyMutation = useApplySplitMatchMutation()
   const rejectMutation = useRejectSplitCandidateMutation()
+  const approvePatternMutation = useApproveVendorPatternMutation()
   const queryClient = useQueryClient()
 
   const [showUploadModal, setShowUploadModal] = useState(false)
   const [notification, setNotification] = useState<BannerNotification | null>(null)
-  const [auditNotes, setAuditNotes] = useState<Record<number, string>>({})
-  const [expandedPreId, setExpandedPreId] = useState<Record<number, boolean>>({})
+  const [auditNotes, setAuditNotes] = useState<Record<string, string>>({})
+  const [expandedPreId, setExpandedPreId] = useState<Record<string, boolean>>({})
 
   // Limit mode: 'pct' | 'amount'
   const [limitMode, setLimitMode] = useState<'pct' | 'amount'>('pct')
@@ -126,8 +128,9 @@ export function SplitReconciliationPage() {
 
   // Apply a pre-identified split candidate
   const handleApplyPreIdentified = (candidate: PreIdentifiedSplitCandidate) => {
+    const candidateKey = candidate.candidate_id || `${candidate.invoice_id}-${candidate.combination_index || 1}`
     const ledgerIds = candidate.transactions.map((t) => t.id)
-    const userNote = auditNotes[candidate.invoice_id]?.trim() || 'Approved by CFO in Split Reconciliation Review.'
+    const userNote = auditNotes[candidateKey]?.trim() || auditNotes[String(candidate.invoice_id)]?.trim() || 'Approved by CFO in Split Reconciliation Review.'
     applyMutation.mutate(
       { invoiceId: candidate.invoice_id, ledgerIds, userNote },
       {
@@ -149,7 +152,8 @@ export function SplitReconciliationPage() {
 
   // Reject a pre-identified split candidate (leaves invoice in general exceptions review)
   const handleRejectPreIdentified = (candidate: PreIdentifiedSplitCandidate) => {
-    const userNote = auditNotes[candidate.invoice_id]?.trim() || 'Rejected split match combination in CFO Review.'
+    const candidateKey = candidate.candidate_id || `${candidate.invoice_id}-${candidate.combination_index || 1}`
+    const userNote = auditNotes[candidateKey]?.trim() || auditNotes[String(candidate.invoice_id)]?.trim() || 'Rejected split match combination in CFO Review.'
     rejectMutation.mutate(
       { invoiceId: candidate.invoice_id, reason: userNote },
       {
@@ -169,12 +173,33 @@ export function SplitReconciliationPage() {
     )
   }
 
-  const toggleExpandPreId = (invoiceId: number) => {
-    setExpandedPreId((prev) => ({ ...prev, [invoiceId]: !prev[invoiceId] }))
+  const handleApprovePattern = (vendorName: string, bankPartyName: string, sourceInvoiceId: number) => {
+    approvePatternMutation.mutate(
+      {
+        vendor_name: vendorName,
+        bank_party_name: bankPartyName,
+        source_invoice_id: sourceInvoiceId,
+        notes: `Approved vendor pattern '${bankPartyName}' -> '${vendorName}' via Split Reconciliation page.`,
+      },
+      {
+        onSuccess: (res) => {
+          setNotification({
+            type: 'success',
+            message: `Approved Pattern: ${res.bank_party_name} ↔ ${res.vendor_name}`,
+            subMessage: 'Saved to VendorAssociationHistory. All reconciliation phases will now recognize this association.',
+          })
+          refetchPreIdentified()
+        },
+      }
+    )
   }
 
-  const handleAuditNoteChange = (invoiceId: number, note: string) => {
-    setAuditNotes((prev) => ({ ...prev, [invoiceId]: note }))
+  const toggleExpandPreId = (candidateKey: string) => {
+    setExpandedPreId((prev) => ({ ...prev, [candidateKey]: !prev[candidateKey] }))
+  }
+
+  const handleAuditNoteChange = (candidateKey: string, note: string) => {
+    setAuditNotes((prev) => ({ ...prev, [candidateKey]: note }))
   }
 
   const refreshAllData = () => {
@@ -388,9 +413,13 @@ export function SplitReconciliationPage() {
             </p>
           ) : (
             <div className="space-y-4">
-              {preIdentified.map((candidate) => (
+              {preIdentified.map((candidate) => {
+                const candidateKey = candidate.candidate_id || `${candidate.invoice_id}-${candidate.combination_index || 1}`
+                const isExpanded = expandedPreId[candidateKey] ?? true
+
+                return (
                 <div
-                  key={candidate.invoice_id}
+                  key={candidateKey}
                   className="border rounded-xl p-4 bg-amber-50/30 dark:bg-amber-950/10 border-amber-200 dark:border-amber-900/40"
                 >
                   {/* Header row */}
@@ -402,6 +431,11 @@ export function SplitReconciliationPage() {
                           {candidate.invoice_number || `INV-${candidate.invoice_id}`}
                         </span>
                         <span className="text-muted-foreground text-xs">— {candidate.vendor_name}</span>
+                        {candidate.total_combinations && candidate.total_combinations > 1 && (
+                          <Badge variant="outline" className="text-xs font-semibold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-300">
+                            Combination {candidate.combination_index} of {candidate.total_combinations}
+                          </Badge>
+                        )}
                         <Badge variant="outline" className="text-xs border-amber-400 text-amber-700 dark:text-amber-300">
                           {candidate.coverage_pct}% covered
                         </Badge>
@@ -424,30 +458,53 @@ export function SplitReconciliationPage() {
                       </div>
                     </div>
                     <button
-                      onClick={() => toggleExpandPreId(candidate.invoice_id)}
+                      onClick={() => toggleExpandPreId(candidateKey)}
                       className="text-xs text-blue-600 hover:underline shrink-0"
                     >
-                      {expandedPreId[candidate.invoice_id] ? 'Collapse' : 'Expand'}
+                      {isExpanded ? 'Collapse' : 'Expand'}
                     </button>
                   </div>
 
                   {/* Expanded detail */}
-                  {expandedPreId[candidate.invoice_id] && (
+                  {isExpanded && (
                     <div className="mt-3 space-y-3">
                       {/* Transactions list */}
                       <div className="space-y-1.5">
                         {candidate.transactions.map((txn) => (
                           <div
                             key={txn.id}
-                            className="flex items-center justify-between text-xs bg-white dark:bg-zinc-900 rounded-lg px-3 py-2 border"
+                            className="flex flex-col sm:flex-row sm:items-center justify-between text-xs bg-white dark:bg-zinc-900 rounded-lg px-3 py-2 border gap-2"
                           >
-                            <span className="text-muted-foreground">Ledger #{txn.id}</span>
-                            <span className="font-mono">${txn.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}</span>
-                            <span className="text-muted-foreground">{txn.transaction_date}</span>
-                            <span className="truncate max-w-[180px] text-muted-foreground">{txn.description}</span>
-                            <Badge variant={txn.is_matched ? 'default' : 'secondary'} className="text-xs">
-                              {txn.is_matched ? 'Matched' : 'Unmatched'}
-                            </Badge>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-muted-foreground font-mono">Ledger #{txn.id}</span>
+                              <span className="font-mono font-medium">${txn.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}</span>
+                              <span className="text-muted-foreground">{txn.transaction_date}</span>
+                              <Badge variant={txn.is_matched ? 'default' : 'secondary'} className="text-[10px] h-5">
+                                {txn.is_matched ? 'Matched' : 'Unmatched'}
+                              </Badge>
+                            </div>
+
+                            <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap justify-between sm:justify-end">
+                              <span className="truncate max-w-[200px] text-muted-foreground" title={txn.description}>{txn.description}</span>
+                              {txn.party_name && (
+                                <Badge variant="outline" className="text-[10px] bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono shrink-0">
+                                  Pattern: {txn.party_name}
+                                </Badge>
+                              )}
+                              {txn.party_name && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={approvePatternMutation.isPending}
+                                  onClick={() => handleApprovePattern(candidate.vendor_name, txn.party_name!, candidate.invoice_id)}
+                                  className="h-6 text-[11px] px-2 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 shrink-0 gap-1"
+                                  title={`Save verified pattern '${txn.party_name}' -> '${candidate.vendor_name}' into VendorAssociationHistory`}
+                                >
+                                  <Sparkles className="h-3 w-3 text-indigo-500" />
+                                  Approve Pattern
+                                </Button>
+                              )}
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -461,8 +518,8 @@ export function SplitReconciliationPage() {
                       <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
                         <input
                           type="text"
-                          value={auditNotes[candidate.invoice_id] || ''}
-                          onChange={(e) => handleAuditNoteChange(candidate.invoice_id, e.target.value)}
+                          value={auditNotes[candidateKey] || ''}
+                          onChange={(e) => handleAuditNoteChange(candidateKey, e.target.value)}
                           placeholder="Optional CFO note (e.g. Approved wire tranche or Reject mismatch)..."
                           className="flex-1 text-xs border rounded-lg px-3 py-1.5 bg-background outline-none focus:ring-1 focus:ring-blue-500"
                         />
@@ -508,7 +565,8 @@ export function SplitReconciliationPage() {
                     </div>
                   )}
                 </div>
-              ))}
+                )
+              })}
             </div>
           )}
         </CardContent>

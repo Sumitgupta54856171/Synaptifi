@@ -9,6 +9,7 @@ import {
   updateSplitSettings,
   autoAcceptQualifiedSplits,
   rejectSplitCandidate,
+  approveVendorPattern,
 } from '../services/api'
 import type {
   MultiMatchScanResponse,
@@ -18,6 +19,8 @@ import type {
   SplitSettings,
   AutoAcceptQualifiedResponse,
   RejectSplitCandidateResponse,
+  ApproveVendorPatternRequest,
+  ApproveVendorPatternResponse,
 } from '../types'
 import { toast } from '@/components/ui/sonner'
 
@@ -166,3 +169,26 @@ export function useRejectSplitCandidateMutation() {
     },
   })
 }
+
+export function useApproveVendorPatternMutation() {
+  const queryClient = useQueryClient()
+  return useMutation<
+    ApproveVendorPatternResponse,
+    Error,
+    ApproveVendorPatternRequest
+  >({
+    mutationFn: (payload) => approveVendorPattern(payload),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: SPLIT_RECONCILIATION_QUERY_KEYS.all })
+      toast.success('Vendor Pattern Approved', {
+        description: `Verified pattern '${res.bank_party_name}' ↔ '${res.vendor_name}' saved to history.`,
+      })
+    },
+    onError: (err) => {
+      toast.error('Pattern Approval Failed', {
+        description: err.message || 'Failed to approve vendor pattern.',
+      })
+    },
+  })
+}
+

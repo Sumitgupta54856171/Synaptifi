@@ -15,6 +15,8 @@ import type {
   MultiMatchScanResponse,
   ApplyMultiMatchResponse,
   PreIdentifiedSplitCandidate,
+  ApproveVendorPatternRequest,
+  ApproveVendorPatternResponse,
   SplitSettings,
   AutoAcceptQualifiedResponse,
   RejectSplitCandidateResponse,
@@ -372,6 +374,23 @@ export async function autoAcceptQualifiedSplits(): Promise<AutoAcceptQualifiedRe
   }
   return res.json()
 }
+
+export async function approveVendorPattern(
+  payload: ApproveVendorPatternRequest
+): Promise<ApproveVendorPatternResponse> {
+  const authHeaders = await getAuthHeaders()
+  const res = await fetch(`${API_BASE_URL}/api/reconciliation/vendor-association/approve-pattern`, {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}))
+    throw new Error(errorData.detail || `Failed to approve vendor pattern (${res.status})`)
+  }
+  return res.json()
+}
+
 
 
 
