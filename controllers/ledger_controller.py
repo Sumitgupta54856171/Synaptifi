@@ -59,6 +59,15 @@ async def add_ledger_entry(
     header_cid = request.headers.get("X-Company-ID")
     target_cid = int(header_cid) if header_cid and str(header_cid).isdigit() else None
     ref_clean = entry_in.reference_id.strip() if entry_in.reference_id else None
+    desc_clean = entry_in.description.strip()
+    brand = None
+    try:
+        from ai_entity_resolver import get_core_brand_async, extract_party_from_description
+        party = extract_party_from_description(desc_clean)
+        brand = await get_core_brand_async(party or desc_clean)
+    except Exception:
+        pass
+
     try:
         new_entry = BankLedger(
             user_id=uid,
@@ -66,7 +75,8 @@ async def add_ledger_entry(
             reference_id=ref_clean,
             transaction_date=entry_in.transaction_date,
             received_amount=round(entry_in.received_amount, 2),
-            description=entry_in.description.strip(),
+            description=desc_clean,
+            ai_brand_extraction=brand or None,
             is_matched=False,
         )
         db.add(new_entry)
@@ -218,6 +228,14 @@ async def import_ledger_batch(
 
     saved_entries = []
     try:
+        from ai_entity_resolver import resolve_core_brands_with_ai, extract_party_from_description, get_core_brand_async
+        descs_to_resolve = [item.description.strip() for item in payload.transactions if item.description]
+        parties_to_resolve = [extract_party_from_description(d) for d in descs_to_resolve if d]
+        try:
+            await resolve_core_brands_with_ai(descs_to_resolve + parties_to_resolve)
+        except Exception:
+            pass
+
         for item in payload.transactions:
             try:
                 parsed_date = datetime.strptime(item.transaction_date, "%Y-%m-%d").date()
@@ -237,6 +255,9 @@ async def import_ledger_batch(
                 if dup_chk.scalar_one_or_none():
                     continue
 
+            party = extract_party_from_description(desc_clean)
+            brand = await get_core_brand_async(party or desc_clean)
+
             entry = BankLedger(
                 user_id=uid,
                 company_id=target_cid,
@@ -244,6 +265,7 @@ async def import_ledger_batch(
                 transaction_date=parsed_date,
                 received_amount=round(float(item.received_amount), 2),
                 description=desc_clean,
+                ai_brand_extraction=brand or None,
                 is_matched=False,
             )
             db.add(entry)

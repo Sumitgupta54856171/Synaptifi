@@ -178,6 +178,7 @@ class BankLedger(Base):
     transaction_date: Mapped[date] = mapped_column(Date, nullable=False)
     received_amount: Mapped[float] = mapped_column(Float, nullable=False)
     description: Mapped[str] = mapped_column(String(500), nullable=False)
+    ai_brand_extraction: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     # Production audit fields
     is_matched: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     split_agent_checked: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False, index=True)

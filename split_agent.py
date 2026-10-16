@@ -35,6 +35,9 @@ from ai_entity_resolver import (
     clean_party_name,
     extract_party_from_description,
     _PARTY_TO_VENDOR_EXCLUSIVE,
+    resolve_core_brands_with_ai,
+    get_core_brand_async,
+    is_core_brand_match,
 )
 
 
@@ -252,6 +255,10 @@ async def run_split_agent(
     distinct_bank_parties = [p for p in distinct_bank_parties if p and len(p) >= 3]
     await resolve_vendors_with_ai(distinct_inv_vendors, distinct_bank_parties)
 
+    # Resolve invoice vendors brand identity upfront (ledger brands are already stored in BankLedger.ai_brand_extraction)
+    if distinct_inv_vendors:
+        await resolve_core_brands_with_ai(distinct_inv_vendors)
+
     # Pre-extract party names once to avoid costly repeated regex in combination loops
     party_by_ledger_id: Dict[int, str] = {l.id: extract_party_from_description(l.description) for l in all_user_ledgers}
 
@@ -437,16 +444,37 @@ async def run_split_agent(
 
     # -------------------------------------------------------------------------
     # PHASE 4: Same-Vendor Multi-Transaction Combination passing Layer 1 & 2
+    # Enforces AI Core-Brand Extraction to block cross-vendor contamination
     # -------------------------------------------------------------------------
     for inv in exception_invoices:
         await asyncio.sleep(0)  # Yield to event loop
         if inv.id in reconciled_invoice_ids:
             continue
         inv_amt = float(inv.amount)
-        pool = [
-            l for l in inv_candidate_ledgers.get(inv.id, [])
-            if not l.is_matched and l.matched_invoice_id is None and l.id not in consumed_ledger_ids and float(l.received_amount) <= inv_amt + fee_ceiling
-        ][:15]
+        inv_brand = await get_core_brand_async(inv.vendor_name)
+        inv_num_clean = (inv.invoice_number or "").strip().upper()
+
+        raw_pool = inv_candidate_ledgers.get(inv.id, [])
+        filtered_cands = []
+        for l in raw_pool:
+            if l.is_matched or l.matched_invoice_id is not None or l.id in consumed_ledger_ids:
+                continue
+            if float(l.received_amount) > inv_amt + fee_ceiling:
+                continue
+
+            desc_upper = (l.description or "").upper()
+            has_explicit_ref = bool(inv_num_clean and len(inv_num_clean) >= 4 and inv_num_clean in desc_upper)
+            if not has_explicit_ref:
+                l_brand = l.ai_brand_extraction
+                if not l_brand:
+                    l_party = party_by_ledger_id.get(l.id) or extract_party_from_description(l.description)
+                    l_brand = await get_core_brand_async(l_party or l.description)
+                if not inv_brand or not l_brand or not is_core_brand_match(inv_brand, l_brand):
+                    continue
+
+            filtered_cands.append(l)
+
+        pool = filtered_cands[:15]
         if len(pool) < 2:
             continue
 
@@ -494,7 +522,6 @@ async def run_split_agent(
                 l.split_agent_checked = True
                 consumed_ledger_ids.add(l.id)
 
-                # Record Phase 4 memory pattern (bank transaction party <-> vendor)
                 l_party = party_by_ledger_id.get(l.id) or extract_party_from_description(l.description)
                 if l_party and l_party.strip():
                     p_raw = l_party.strip()

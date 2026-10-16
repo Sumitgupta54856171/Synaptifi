@@ -34,6 +34,7 @@ def clean_party_name(party: Optional[str]) -> str:
 # Dynamic runtime cache: (invoice_vendor, bank_party) -> bool or vendor_mappings
 _AI_VENDOR_MAPPING_CACHE: Dict[str, str] = {}
 _AI_VERIFIED_PAIRS: Dict[str, bool] = {}
+_AI_CORE_BRAND_CACHE: Dict[str, str] = {}
 # Strict exclusive party-to-vendor reservation: bank_party_upper -> Set[vendor_name_upper]
 _PARTY_TO_VENDOR_EXCLUSIVE: Dict[str, Set[str]] = defaultdict(set)
 
@@ -231,3 +232,158 @@ Answer with a JSON object: {{"match": true/false, "reason": "brief rationale"}}
         logger.warning("AI entity pair check failed for '%s' vs '%s': %s", vendor_name, party, e)
         _AI_VERIFIED_PAIRS[cache_key] = False
         return False
+
+
+async def resolve_core_brands_with_ai(
+    entities: List[str],
+) -> Dict[str, str]:
+    """Ask LLM upfront in a single batch to extract canonical Core Brand Identities.
+    
+    Dynamically strips out all:
+    - Geographic / country / regional words (e.g. India, US, APAC, UK, Global, International)
+    - Corporate legal suffixes (e.g. Pvt, Ltd, Inc, Corp, Corporation, LLC, GmbH, Pty, Co, Company)
+    - Generic industry / service terms (e.g. Software, Systems, Cloud, Labs, Business, Services, Solutions, Technologies, Tech, Communications, Payments)
+    - Bank wire / memo / transaction codes (e.g. NEFT, IMPS, RTGS, WIRE, INSTALMENT, TRF, CLEARED, CR, DR)
+    
+    Returns mapping: {entity: core_brand_lower} (e.g. 'zendesk', 'salesforce', 'canva', 'linode', 'atlassian', 'zoom', 'office supplies')
+    """
+    cleaned_entities = []
+    seen = set()
+    for e in entities:
+        if not e:
+            continue
+        c = str(e).strip()
+        if len(c) >= 2 and c.upper() not in seen:
+            seen.add(c.upper())
+            cleaned_entities.append(c)
+
+    unresolved = [
+        e for e in cleaned_entities
+        if e.upper() not in _AI_CORE_BRAND_CACHE and clean_party_name(e).upper() not in _AI_CORE_BRAND_CACHE
+    ]
+    if not unresolved:
+        return {e: _AI_CORE_BRAND_CACHE.get(e.upper(), "") for e in cleaned_entities}
+
+    llm = get_react_llm()
+    if llm is None:
+        logger.warning("No LLM available for AI Core Brand extraction")
+        return {e: _AI_CORE_BRAND_CACHE.get(e.upper(), "") for e in cleaned_entities}
+
+    # Process in chunks of up to 50 entities
+    chunk_size = 50
+    for i in range(0, len(unresolved), chunk_size):
+        chunk = unresolved[i : i + chunk_size]
+        prompt = f"""You are an autonomous AI CFO Brand Identity & Stop-Token Agent.
+Your job is to identify the unique canonical Core Brand Identity for business vendors and bank transaction party/memo descriptions.
+
+CRITICAL INSTRUCTIONS:
+1. Strip away all generic words:
+   - Geographic, country, and regional words (e.g., India, US, USA, APAC, UK, EU, Global, International, Singapore, Ireland).
+   - Legal corporate suffixes (e.g., Pvt, Ltd, Private, Limited, Inc, Incorporated, Corp, Corporation, LLC, GmbH, Pty, Co, Company).
+   - Generic business or industry words (e.g., Software, Systems, Cloud, Labs, Business, Services, Solutions, Technologies, Tech, Communications, Payments, Platform, Media, Group).
+   - Bank wire, memo, or transaction noise (e.g., NEFT, IMPS, RTGS, WIRE, INSTALMENT, TRF, CLEARED, CR, DR, UTR numbers, dates, references).
+2. Resolve corporate acquisitions, subsidiaries, parent companies, and Indian registered corporate names to their canonical core brand (e.g., Linode / Akamai -> "linode", AWS / Amazon Internet Services -> "amazon", GitHub / Microsoft -> "github").
+3. Return ONLY the unique, canonical core brand name in lowercase (e.g.:
+   "Zendesk India" -> "zendesk",
+   "Salesforce India Pvt Ltd" -> "salesforce",
+   "Canva India" -> "canva",
+   "Atlassian Pty Ltd" -> "atlassian",
+   "Zoom Video Communications Inc" -> "zoom",
+   "Datadog APM" -> "datadog",
+   "Slack Technologies" -> "slack",
+   "Dropbox Business" -> "dropbox",
+   "Office Supplies Co" -> "office supplies",
+   "Amazon Business" -> "amazon",
+   "Google Cloud India" -> "google").
+4. If an entry is pure noise, a generic bank charge, or has no distinct brand identity, map it to empty string "".
+
+Entities to resolve:
+{json.dumps(chunk, indent=2)}
+
+Return ONLY a valid JSON dictionary where each key is the exact input entity string and each value is the extracted core brand name in lowercase. Do not include any explanations, markdown code blocks, or text outside the JSON.
+"""
+        try:
+            res = await llm.ainvoke(prompt)
+            content = res.content.strip()
+            match = re.search(r"\{.*\}", content, re.DOTALL)
+            if match:
+                content = match.group(0)
+            elif content.startswith("```"):
+                content = re.sub(r"^```(?:json)?\n", "", content)
+                content = re.sub(r"\n```$", "", content)
+
+            mapping = json.loads(content)
+            for k, val in mapping.items():
+                k_str = str(k).strip()
+                brand_str = str(val or "").strip().lower()
+                brand_str = re.sub(r"[^\w\s-]", "", brand_str).strip()
+                _AI_CORE_BRAND_CACHE[k_str] = brand_str
+                _AI_CORE_BRAND_CACHE[k_str.upper()] = brand_str
+                k_clean = clean_party_name(k_str)
+                if k_clean:
+                    _AI_CORE_BRAND_CACHE[k_clean] = brand_str
+                    _AI_CORE_BRAND_CACHE[k_clean.upper()] = brand_str
+                logger.info("🏷️ AI Core Brand: '%s' -> '%s'", k_str, brand_str)
+        except Exception as e:
+            logger.warning("AI Core Brand batch resolution failed for chunk: %s", e)
+
+    return {e: _AI_CORE_BRAND_CACHE.get(e.upper(), "") for e in cleaned_entities}
+
+
+async def get_core_brand_async(entity_or_desc: Optional[str]) -> str:
+    """Retrieve the AI-extracted Core Brand Identity for a vendor name or bank description."""
+    if not entity_or_desc:
+        return ""
+    clean = str(entity_or_desc).strip()
+    if not clean:
+        return ""
+
+    # Check direct cache
+    for candidate in (clean, clean.upper(), clean_party_name(clean)):
+        if candidate and candidate in _AI_CORE_BRAND_CACHE:
+            return _AI_CORE_BRAND_CACHE[candidate]
+
+    # Try extracting party from description
+    party = extract_party_from_description(clean)
+    if party:
+        for candidate in (party, party.upper(), clean_party_name(party)):
+            if candidate and candidate in _AI_CORE_BRAND_CACHE:
+                return _AI_CORE_BRAND_CACHE[candidate]
+
+    # Fallback to on-demand AI resolution if missing
+    resolved = await resolve_core_brands_with_ai([clean])
+    return resolved.get(clean) or resolved.get(clean.upper()) or ""
+
+
+def get_core_brand_sync(entity_or_desc: Optional[str]) -> str:
+    """Retrieve the cached AI-extracted Core Brand Identity without awaiting."""
+    if not entity_or_desc:
+        return ""
+    clean = str(entity_or_desc).strip()
+    for candidate in (clean, clean.upper(), clean_party_name(clean)):
+        if candidate and candidate in _AI_CORE_BRAND_CACHE:
+            return _AI_CORE_BRAND_CACHE[candidate]
+    party = extract_party_from_description(clean)
+    if party:
+        for candidate in (party, party.upper(), clean_party_name(party)):
+            if candidate and candidate in _AI_CORE_BRAND_CACHE:
+                return _AI_CORE_BRAND_CACHE[candidate]
+    return ""
+
+
+def is_core_brand_match(brand1: Optional[str], brand2: Optional[str]) -> bool:
+    """Check if two brand identities match, blocking generic and cross-vendor associations."""
+    if not brand1 or not brand2:
+        return False
+    b1 = brand1.strip().lower()
+    b2 = brand2.strip().lower()
+    if not b1 or not b2:
+        return False
+    if b1 == b2:
+        return True
+    b1_clean = re.sub(r"[^\w\s]", "", b1).strip()
+    b2_clean = re.sub(r"[^\w\s]", "", b2).strip()
+    if b1_clean == b2_clean:
+        return True
+    return False
+

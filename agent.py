@@ -240,8 +240,6 @@ Subject: Payment Discrepancy Notice - Invoice {inv_tag} [{vendor_name}]
 """
 
     llm_candidates = [
-        ("AWS Bedrock", get_bedrock_llm),
-        ("Vercel AI SDK", get_vercel_llm),
         ("Fireworks AI", get_fireworks_llm),
     ]
     for provider_name, get_fn in llm_candidates:

@@ -17,7 +17,7 @@ from sqlalchemy import select, text
 from database import AsyncSessionLocal, engine, init_db
 from models import BankLedger, Invoice, InvoiceStatus, User
 from agent import _fallback_reconciliation
-from ai_entity_resolver import resolve_vendors_with_ai, extract_party_from_description
+from ai_entity_resolver import resolve_vendors_with_ai, extract_party_from_description, resolve_core_brands_with_ai, get_core_brand_async
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("dataset_tester")
@@ -43,6 +43,7 @@ async def load_and_test_dataset():
     print(f"Loaded {len(answer_key)} answer rows from dataset/indian_answer_key.csv")
 
     # 2. Reset database and populate dataset data under isolated test user (user_id=9999)
+    await init_db()
     async with AsyncSessionLocal() as session:
         # Create test user if not exists
         u = await session.get(User, 9999)
@@ -65,6 +66,7 @@ async def load_and_test_dataset():
                 invoice_number=row["invoice_id"].strip(),
                 vendor_name=row["vendor_name"].strip(),
                 amount=float(row["amount"]),
+                invoice_date=inv_date,
                 due_date=due_date,
                 vendor_email=row.get("vendor_email"),
                 status=InvoiceStatus.PENDING.value,
@@ -73,23 +75,32 @@ async def load_and_test_dataset():
             session.add(inv)
             invoice_id_map[row["invoice_id"].strip()] = inv
 
-        # Insert dataset bank records (only credits represent vendor payment receipts)
+        # Insert dataset bank records with AI brand extraction at extraction time
         bank_credits = [b for b in bank_data if b.get("Credit") and b["Credit"].strip()]
+        all_descs = [b["Description"].strip() for b in bank_credits if b.get("Description")]
+        all_parties = [extract_party_from_description(d) for d in all_descs if d]
+        print(f"Extracting AI Core Brands for {len(all_descs)} bank transactions at bank ledger extraction time...")
+        await resolve_core_brands_with_ai(all_descs + all_parties)
+
         for row in bank_credits:
             txn_date = datetime.strptime(row["Transaction Date"], "%d-%m-%Y").date() if row.get("Transaction Date") else None
             val_date = datetime.strptime(row["Value Date"], "%d-%m-%Y").date() if row.get("Value Date") else None
+            desc_val = row.get("Description", "").strip()
+            party = extract_party_from_description(desc_val)
+            brand = await get_core_brand_async(party or desc_val)
             entry = BankLedger(
                 user_id=9999,
                 transaction_date=txn_date or val_date,
-                description=row.get("Description", "").strip(),
+                description=desc_val,
                 received_amount=float(row["Credit"]),
+                ai_brand_extraction=brand or None,
                 is_matched=False,
                 matched_invoice_id=None,
             )
             session.add(entry)
 
         await session.commit()
-        print(f"✅ Inserted {len(invoices_data)} invoices and {len(bank_credits)} bank credits into database for user 9999.")
+        print(f"✅ Inserted {len(invoices_data)} invoices and {len(bank_credits)} bank credits (with ai_brand_extraction) into database for user 9999.")
 
     # 3. Pre-populate AI entity resolution cache for the dataset vendors and bank parties
     distinct_vendors = sorted(list(set(r["vendor_name"].strip() for r in invoices_data)))
@@ -97,6 +108,7 @@ async def load_and_test_dataset():
     distinct_parties = [p for p in distinct_parties if p and len(p) >= 3]
     print(f"Resolving {len(distinct_vendors)} dataset vendors against {len(distinct_parties)} bank parties...")
     await resolve_vendors_with_ai(distinct_vendors, distinct_parties)
+    await resolve_core_brands_with_ai(distinct_vendors)
 
     # 4. Execute AI Autonomous Reconciliation
     print("Starting Autonomous AI Reconciliation on dataset...")
@@ -110,6 +122,7 @@ async def load_and_test_dataset():
                 "invoice_number": inv.invoice_number,
                 "vendor_name": inv.vendor_name,
                 "amount": float(inv.amount),
+                "invoice_date": str(inv.invoice_date) if inv.invoice_date else None,
                 "due_date": str(inv.due_date),
             }
             for inv in db_invoices
