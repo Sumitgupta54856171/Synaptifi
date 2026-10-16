@@ -604,12 +604,22 @@ async def _save_transactions_to_db(
                 if ref_clean and f"[Ref: {ref_clean}]" not in desc:
                     desc = f"{desc} [Ref: {ref_clean}]"
 
+                # Extract AI brand at the time of bank ledger extraction
+                brand = None
+                try:
+                    from ai_entity_resolver import get_core_brand_async, extract_party_from_description
+                    party = extract_party_from_description(desc)
+                    brand = await get_core_brand_async(party or desc)
+                except Exception as brand_err:
+                    logger.debug("Brand extraction skipped for bank ledger: %s", brand_err)
+
                 new_entry = BankLedger(
                     user_id=effective_uid,
                     reference_id=ref_clean,
                     transaction_date=parsed_date,
                     received_amount=round(float(item.received_amount), 2),
                     description=desc[:500],
+                    ai_brand_extraction=brand or None,
                     is_matched=False,
                 )
                 session.add(new_entry)
@@ -654,6 +664,7 @@ def extract_and_persist_bank_statement(file_path: str, user_id: Optional[int] = 
                 "transaction_date": str(rec.transaction_date),
                 "received_amount": rec.received_amount,
                 "description": rec.description,
+                "ai_brand_extraction": rec.ai_brand_extraction,
                 "is_matched": rec.is_matched,
             }
             for rec in saved_records

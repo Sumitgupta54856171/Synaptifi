@@ -35,6 +35,9 @@ from ai_entity_resolver import (
     clean_party_name,
     extract_party_from_description,
     _PARTY_TO_VENDOR_EXCLUSIVE,
+    resolve_core_brands_with_ai,
+    get_core_brand_async,
+    is_core_brand_match,
 )
 
 
@@ -231,10 +234,12 @@ async def run_split_agent(
     partial_payments_count = 0
     candidate_invoices_summary = []
 
-    # Fetch all UNMATCHED ledgers for user once
+    # Fetch all UNMATCHED ledgers for user once (Phase 1 & 2 ONLY involve ledgers with ai_brand_extraction present)
     ledger_q = select(BankLedger).where(
         BankLedger.is_matched == False,
         BankLedger.matched_invoice_id.is_(None),
+        BankLedger.ai_brand_extraction.isnot(None),
+        BankLedger.ai_brand_extraction != "",
     )
     if user_id is not None and user_id != 0:
         ledger_q = ledger_q.where(BankLedger.user_id == user_id)
@@ -243,7 +248,16 @@ async def run_split_agent(
 
     # Load approved vendor association history (Sigma)
     vendor_history_aliases = await _load_vendor_association_history(db, user_id)
-    from ai_entity_resolver import extract_party_from_description, load_historical_vendor_associations
+    from ai_entity_resolver import (
+        extract_party_from_description,
+        load_historical_vendor_associations,
+        resolve_vendors_with_ai,
+        resolve_core_brands_with_ai,
+        get_core_brand_sync,
+        is_core_brand_match,
+        resolve_copartner_brands_with_ai,
+        is_copartner_brand_match,
+    )
     await load_historical_vendor_associations(db, user_id)
 
     # Pre-resolve distinct vendors with AI in one batch for speed and efficiency
@@ -251,6 +265,10 @@ async def run_split_agent(
     distinct_bank_parties = sorted(list(set(extract_party_from_description(l.description) for l in all_user_ledgers if l.description)))
     distinct_bank_parties = [p for p in distinct_bank_parties if p and len(p) >= 3]
     await resolve_vendors_with_ai(distinct_inv_vendors, distinct_bank_parties)
+
+    # Resolve invoice vendors brand identity upfront (ledger brands are already stored in BankLedger.ai_brand_extraction)
+    if distinct_inv_vendors:
+        await resolve_core_brands_with_ai(distinct_inv_vendors)
 
     # Pre-extract party names once to avoid costly repeated regex in combination loops
     party_by_ledger_id: Dict[int, str] = {l.id: extract_party_from_description(l.description) for l in all_user_ledgers}
@@ -260,14 +278,17 @@ async def run_split_agent(
         inv_amt = float(inv.amount)
         if inv_amt <= 0:
             continue
+        inv_brand = get_core_brand_sync(inv.vendor_name)
         cands = []
         for l in all_user_ledgers:
             if not l.is_matched and l.matched_invoice_id is None:
                 # A deposit larger than invoice amount + fee ceiling cannot be part of split payment
                 if float(l.received_amount) > inv_amt + fee_ceiling:
                     continue
-                # Phase 2, 3, 4: Pure same-vendor matching without historical pattern restriction
-                if await _is_ledger_strictly_for_invoice_async(l, inv, vendor_aliases=None, enforce_exclusive_restriction=False):
+                l_brand = (l.ai_brand_extraction or "").strip().lower()
+                if is_core_brand_match(inv_brand, l_brand):
+                    cands.append(l)
+                elif await _is_ledger_strictly_for_invoice_async(l, inv, vendor_aliases=None, enforce_exclusive_restriction=False):
                     cands.append(l)
         inv_candidate_ledgers[inv.id] = cands
 
@@ -276,7 +297,7 @@ async def run_split_agent(
     best_partial_combos: Dict[int, Any] = {}
 
     # -------------------------------------------------------------------------
-    # PHASE 2: Reconcile all EXACT split combinations (0.0 variance) for SAME VENDOR
+    # PHASE 2A: Reconcile all EXACT split combinations (0.0 variance) for DIRECT BRAND MATCH
     # -------------------------------------------------------------------------
     for inv in exception_invoices:
         await asyncio.sleep(0)  # Yield to event loop to keep server responsive
@@ -315,7 +336,7 @@ async def run_split_agent(
             inv.split_agent_fee_ceiling = fee_ceiling
             inv.split_agent_instructions = special_instructions
             inv.reasoning = (
-                f"Phase 2 Multi-Transaction Match (Exact Match): Successfully matched and reconciled {len(combo)} "
+                f"Phase 2 Multi-Transaction Match (Direct Match): Successfully matched and reconciled {len(combo)} "
                 f"deposits for {inv.vendor_name} [{parts_desc}], totaling ${combo_sum:,.2f} ({coverage_pct}% coverage) "
                 f"against invoice ${inv_amt:,.2f}."
             )
@@ -341,6 +362,94 @@ async def run_split_agent(
                 "shortfall_pct": 0.0,
                 "ledger_ids": combo_ids,
             })
+
+    # -------------------------------------------------------------------------
+    # PHASE 2B: AI Co-Partner / Parent Company Split Match (0.00 variance) based on AI knowledge
+    # -------------------------------------------------------------------------
+    unmatched_p2a = [inv for inv in exception_invoices if inv.id not in reconciled_invoice_ids]
+    if unmatched_p2a and all_user_ledgers:
+        unmatched_p2_brands = list(set(
+            get_core_brand_sync(inv.vendor_name)
+            for inv in unmatched_p2a
+            if get_core_brand_sync(inv.vendor_name)
+        ))
+        avail_l_brands = list(set(
+            (l.ai_brand_extraction or "").strip().lower()
+            for l in all_user_ledgers
+            if l.id not in consumed_ledger_ids and l.ai_brand_extraction
+        ))
+        if unmatched_p2_brands and avail_l_brands:
+            await resolve_copartner_brands_with_ai(unmatched_p2_brands, avail_l_brands)
+
+        for inv in unmatched_p2a:
+            await asyncio.sleep(0)
+            if inv.id in reconciled_invoice_ids:
+                continue
+            inv_amt = float(inv.amount)
+            inv_brand = get_core_brand_sync(inv.vendor_name)
+
+            copartner_pool = [
+                l for l in all_user_ledgers
+                if not l.is_matched and l.matched_invoice_id is None and l.id not in consumed_ledger_ids
+                and is_copartner_brand_match(inv_brand, (l.ai_brand_extraction or "").strip().lower())
+                and float(l.received_amount) <= inv_amt + 0.05
+            ][:15]
+
+            if len(copartner_pool) < 2:
+                continue
+
+            exact_combo = None
+            for k in range(2, min(max_combo_size + 1, len(copartner_pool) + 1)):
+                for combo in itertools.combinations(copartner_pool, k):
+                    combo_sum = round(sum(float(l.received_amount) for l in combo), 2)
+                    shortfall = round(inv_amt - combo_sum, 2)
+                    if abs(shortfall) <= 0.01:
+                        exact_combo = (combo, combo_sum, shortfall)
+                        break
+                if exact_combo is not None:
+                    break
+
+            if exact_combo is not None:
+                combo, combo_sum, shortfall = exact_combo
+                combo_ids = [l.id for l in combo]
+                parts_desc = " + ".join([f"#{l.id} (${float(l.received_amount):,.2f})" for l in combo])
+                coverage_pct = round((combo_sum / inv_amt) * 100.0, 1) if inv_amt > 0 else 100.0
+                partner_brand = (combo[0].ai_brand_extraction or "").strip().title()
+
+                inv.status = InvoiceStatus.PAID.value
+                inv.matched_ledger_id = combo[0].id
+                inv.matched_ledger_ids = json.dumps(combo_ids)
+                inv.split_agent_checked = True
+                inv.split_agent_fee_pct = fee_pct
+                inv.split_agent_fee_ceiling = fee_ceiling
+                inv.split_agent_instructions = special_instructions
+                inv.reasoning = (
+                    f"Phase 2 AI Co-Partner Multi-Transaction Match: Successfully matched and reconciled {len(combo)} "
+                    f"deposits for {inv.vendor_name} [{parts_desc}], totaling ${combo_sum:,.2f} ({coverage_pct}% coverage) "
+                    f"against invoice ${inv_amt:,.2f}. (AI Knowledge: Corporate partner/parent '{partner_brand}' settled invoice for '{inv_brand}')."
+                )
+                inv.resolution_notes = inv.reasoning
+
+                for l in combo:
+                    l.is_matched = True
+                    l.matched_invoice_id = inv.id
+                    l.split_agent_checked = True
+                    consumed_ledger_ids.add(l.id)
+
+                reconciled_invoice_ids.add(inv.id)
+                split_candidates_count += 1
+                candidate_invoices_summary.append({
+                    "invoice_id": inv.id,
+                    "invoice_number": inv.invoice_number,
+                    "vendor_name": inv.vendor_name,
+                    "amount": inv_amt,
+                    "status": "paid",
+                    "phase": "phase_2",
+                    "combined_total": combo_sum,
+                    "shortfall": shortfall,
+                    "shortfall_pct": 0.0,
+                    "ledger_ids": combo_ids,
+                })
 
     # -------------------------------------------------------------------------
     # PHASE 3: Closest 1:1 Match for remaining exception invoices passing Layer 1 & 2
@@ -437,16 +546,37 @@ async def run_split_agent(
 
     # -------------------------------------------------------------------------
     # PHASE 4: Same-Vendor Multi-Transaction Combination passing Layer 1 & 2
+    # Enforces AI Core-Brand Extraction to block cross-vendor contamination
     # -------------------------------------------------------------------------
     for inv in exception_invoices:
         await asyncio.sleep(0)  # Yield to event loop
         if inv.id in reconciled_invoice_ids:
             continue
         inv_amt = float(inv.amount)
-        pool = [
-            l for l in inv_candidate_ledgers.get(inv.id, [])
-            if not l.is_matched and l.matched_invoice_id is None and l.id not in consumed_ledger_ids and float(l.received_amount) <= inv_amt + fee_ceiling
-        ][:15]
+        inv_brand = await get_core_brand_async(inv.vendor_name)
+        inv_num_clean = (inv.invoice_number or "").strip().upper()
+
+        raw_pool = inv_candidate_ledgers.get(inv.id, [])
+        filtered_cands = []
+        for l in raw_pool:
+            if l.is_matched or l.matched_invoice_id is not None or l.id in consumed_ledger_ids:
+                continue
+            if float(l.received_amount) > inv_amt + fee_ceiling:
+                continue
+
+            desc_upper = (l.description or "").upper()
+            has_explicit_ref = bool(inv_num_clean and len(inv_num_clean) >= 4 and inv_num_clean in desc_upper)
+            if not has_explicit_ref:
+                l_brand = l.ai_brand_extraction
+                if not l_brand:
+                    l_party = party_by_ledger_id.get(l.id) or extract_party_from_description(l.description)
+                    l_brand = await get_core_brand_async(l_party or l.description)
+                if not inv_brand or not l_brand or not is_core_brand_match(inv_brand, l_brand):
+                    continue
+
+            filtered_cands.append(l)
+
+        pool = filtered_cands[:15]
         if len(pool) < 2:
             continue
 
@@ -494,7 +624,6 @@ async def run_split_agent(
                 l.split_agent_checked = True
                 consumed_ledger_ids.add(l.id)
 
-                # Record Phase 4 memory pattern (bank transaction party <-> vendor)
                 l_party = party_by_ledger_id.get(l.id) or extract_party_from_description(l.description)
                 if l_party and l_party.strip():
                     p_raw = l_party.strip()

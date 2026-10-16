@@ -240,8 +240,6 @@ Subject: Payment Discrepancy Notice - Invoice {inv_tag} [{vendor_name}]
 """
 
     llm_candidates = [
-        ("AWS Bedrock", get_bedrock_llm),
-        ("Vercel AI SDK", get_vercel_llm),
         ("Fireworks AI", get_fireworks_llm),
     ]
     for provider_name, get_fn in llm_candidates:
@@ -541,32 +539,51 @@ async def _fallback_reconciliation(
     details = []
 
     async with AsyncSessionLocal() as session:
+        # Phase 1: Involve ONLY bank ledgers where ai_brand_extraction is present (not null and not empty)
         ledger_query = select(BankLedger).where(
             BankLedger.is_matched.is_(False),
             BankLedger.matched_invoice_id.is_(None),
+            BankLedger.ai_brand_extraction.isnot(None),
+            BankLedger.ai_brand_extraction != "",
         )
         if user_id is not None:
             ledger_query = ledger_query.where(BankLedger.user_id == user_id)
         ledger_res = await session.execute(ledger_query.order_by(BankLedger.id.asc()))
         available_ledgers = list(ledger_res.scalars().all())
 
-        # Batch resolve distinct vendors with AI upfront to eliminate per-transaction blocking LLM calls
+        # Batch resolve distinct vendors and core brands with AI upfront
         distinct_vendors = sorted(list(set(item.get("vendor_name", "") for item in pending_invoices if item.get("vendor_name"))))
-        from ai_entity_resolver import extract_party_from_description, resolve_vendors_with_ai, load_historical_vendor_associations
+        from ai_entity_resolver import (
+            extract_party_from_description,
+            resolve_vendors_with_ai,
+            load_historical_vendor_associations,
+            resolve_core_brands_with_ai,
+            get_core_brand_sync,
+            is_core_brand_match,
+            resolve_copartner_brands_with_ai,
+            is_copartner_brand_match,
+        )
         await load_historical_vendor_associations(session, user_id)
         distinct_parties = sorted(list(set(extract_party_from_description(l.description) for l in available_ledgers if l.description)))
         distinct_parties = [p for p in distinct_parties if p and len(p) >= 3]
         if distinct_vendors and distinct_parties:
             await resolve_vendors_with_ai(distinct_vendors, distinct_parties)
+        if distinct_vendors:
+            await resolve_core_brands_with_ai(distinct_vendors)
 
         consumed_ledgers_in_run: Dict[int, int] = {}  # ledger_id -> matched_invoice_id
+        matched_invoice_ids_phase1: Set[int] = set()
 
+        # -------------------------------------------------------------------------
+        # PASS 1A: Direct Core Brand Match based on 5-layer shortfall protocol
+        # -------------------------------------------------------------------------
         for item in pending_invoices:
             invoice = await session.get(Invoice, item["id"])
             if not invoice:
                 continue
 
             inv_amt = round(float(invoice.amount), 2)
+            inv_brand = get_core_brand_sync(invoice.vendor_name)
             vendor_tokens = [t.lower() for t in re.split(r"[\s\-_]+", invoice.vendor_name) if len(t) >= 2]
             acronym = "".join(t[0].lower() for t in vendor_tokens)
             vendor_normalized = invoice.vendor_name.lower().strip()
@@ -578,12 +595,15 @@ async def _fallback_reconciliation(
             for ledger in available_ledgers:
                 if ledger.id in consumed_ledgers_in_run:
                     continue
-                desc_lower = ledger.description.lower()
-                has_vendor = (
-                    any(tok in desc_lower for tok in vendor_tokens)
-                    or (acronym and acronym in desc_lower)
-                    or (vendor_normalized and vendor_normalized in desc_lower)
-                )
+                l_brand = (ledger.ai_brand_extraction or "").strip().lower()
+                has_vendor = is_core_brand_match(inv_brand, l_brand)
+                if not has_vendor:
+                    desc_lower = ledger.description.lower()
+                    has_vendor = (
+                        any(tok in desc_lower for tok in vendor_tokens)
+                        or (acronym and acronym in desc_lower)
+                        or (vendor_normalized and vendor_normalized in desc_lower)
+                    )
                 if not has_vendor:
                     has_vendor = await is_description_for_vendor_ai(invoice.vendor_name, ledger.description or "")
 
@@ -612,7 +632,7 @@ async def _fallback_reconciliation(
 
                 fee_note = eval_result.audit_notes or eval_result.reasoning
                 reasoning = (
-                    f"Fuzzy Match: Matched with Bank Ledger #{match.id} (${match.received_amount:.2f}) "
+                    f"Phase 1 Direct Match: Matched with Bank Ledger #{match.id} (${match.received_amount:.2f}) "
                     f"on {match.transaction_date}. Memo: '{match.description}'. Rationale: {fee_note}."
                 )
                 invoice.reasoning = reasoning
@@ -626,6 +646,7 @@ async def _fallback_reconciliation(
                 if match in available_ledgers:
                     available_ledgers.remove(match)
                 paid_count += 1
+                matched_invoice_ids_phase1.add(invoice.id)
 
                 details.append({
                     "invoice_id": invoice.id,
@@ -636,110 +657,212 @@ async def _fallback_reconciliation(
                     "matched_ledger_id": match.id,
                     "notes": reasoning,
                 })
-            else:
-                # Check if this invoice has the same amount/vendor as an already consumed ledger in this run
-                duplicate_consumed = None
-                for c_lid, prev_inv_id in consumed_ledgers_in_run.items():
-                    c_led = await session.get(BankLedger, c_lid)
-                    if c_led and round(float(c_led.received_amount), 2) == inv_amt:
-                        c_desc = c_led.description.lower()
-                        if any(tok in c_desc for tok in vendor_tokens) or (acronym and acronym in c_desc):
-                            duplicate_consumed = (c_lid, prev_inv_id, round(float(c_led.received_amount), 2))
-                            break
 
-                # Check for partial payment
-                partial_match = None
-                for entry in available_ledgers:
-                    if entry.id in consumed_ledgers_in_run:
+        # -------------------------------------------------------------------------
+        # PASS 1B: AI Co-Partner / Parent Company Brand Match based on AI knowledge
+        # -------------------------------------------------------------------------
+        unmatched_pass1a = [item for item in pending_invoices if item["id"] not in matched_invoice_ids_phase1]
+        if unmatched_pass1a and available_ledgers:
+            unmatched_v_brands = list(set(
+                get_core_brand_sync(item.get("vendor_name", ""))
+                for item in unmatched_pass1a
+                if get_core_brand_sync(item.get("vendor_name", ""))
+            ))
+            avail_l_brands = list(set(
+                (l.ai_brand_extraction or "").strip().lower()
+                for l in available_ledgers
+                if l.id not in consumed_ledgers_in_run and l.ai_brand_extraction
+            ))
+            if unmatched_v_brands and avail_l_brands:
+                await resolve_copartner_brands_with_ai(unmatched_v_brands, avail_l_brands)
+
+            for item in unmatched_pass1a:
+                if item["id"] in matched_invoice_ids_phase1:
+                    continue
+                invoice = await session.get(Invoice, item["id"])
+                if not invoice:
+                    continue
+
+                inv_amt = round(float(invoice.amount), 2)
+                inv_brand = get_core_brand_sync(invoice.vendor_name)
+
+                match = None
+                eval_result: Optional[ShortfallEvaluationResult] = None
+
+                for ledger in available_ledgers:
+                    if ledger.id in consumed_ledgers_in_run:
                         continue
-                    entry_amount = round(float(entry.received_amount), 2)
-                    desc_lower = entry.description.lower()
-                    has_vendor = vendor_normalized in desc_lower or any(tok in desc_lower for tok in vendor_tokens) or (f"inv-{invoice.id}" in desc_lower)
-                    if has_vendor and (0 < entry_amount < inv_amt):
-                        partial_match = entry
+                    l_brand = (ledger.ai_brand_extraction or "").strip().lower()
+                    if not is_copartner_brand_match(inv_brand, l_brand):
+                        continue
+
+                    # Run 5-Layer Shortfall & Bank Fee Evaluation
+                    res = await evaluate_shortfall_5_layers(
+                        session=session,
+                        invoice=invoice,
+                        candidate_ledger=ledger,
+                        user_id=user_id,
+                        custom_fee_pct=expected_fee_pct,
+                        custom_max_fee_amount=max_fee_amount,
+                        special_instructions=special_instructions,
+                    )
+
+                    if res.is_acceptable_fee:
+                        match = ledger
+                        eval_result = res
                         break
 
-                if duplicate_consumed:
-                    invoice.status = InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value
-                    invoice.matched_ledger_id = None
-                    invoice.ai_reconciliation_scheduled = False
-                    invoice.reconciliation_date = None
-                    invoice.payment_terms_days = None
-                    c_lid, prev_inv_id, c_amt = duplicate_consumed
+                if match is not None and eval_result is not None:
+                    invoice.status = InvoiceStatus.PAID.value
+                    invoice.matched_ledger_id = match.id
+
+                    fee_note = eval_result.audit_notes or eval_result.reasoning
                     reasoning = (
-                        f"AI Agent Flagged: Duplicate match exception. Bank Ledger #{c_lid} (${c_amt:,.2f}) "
-                        f"matches this amount (${inv_amt:,.2f}) and vendor, but was already reconciled to Invoice #{prev_inv_id}. "
-                        f"No separate bank payment deposit exists for Invoice #{invoice.id}. "
-                        f"Requires human review to request remittance advice or locate missing payment deposit."
-                    )
-                    exception_count += 1
-                elif partial_match is not None:
-                    invoice.status = InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value
-                    invoice.matched_ledger_id = None
-                    invoice.ai_reconciliation_scheduled = False
-                    invoice.reconciliation_date = None
-                    invoice.payment_terms_days = None
-                    reasoning = (
-                        f"Phase 1 Exception: Single transaction did not fully satisfy invoice (${inv_amt:,.2f}). "
-                        f"Unmatched deposit found in Bank Ledger #{partial_match.id} (${partial_match.received_amount:,.2f}). "
-                        f"Routed to Phase 2 Split Reconciliation for multi-transaction combination review."
+                        f"Phase 1 AI Co-Partner Match: Matched with Bank Ledger #{match.id} (${match.received_amount:.2f}) "
+                        f"on {match.transaction_date}. Memo: '{match.description}'. "
+                        f"(AI Knowledge: Invoice vendor '{invoice.vendor_name}' [{inv_brand}] paid via corporate partner/parent '{match.ai_brand_extraction}'). "
+                        f"Rationale: {fee_note}."
                     )
                     invoice.reasoning = reasoning
                     invoice.resolution_notes = reasoning
-                    exception_count += 1
-                elif invoice.ai_reconciliation_scheduled and invoice.reconciliation_date:
-                    recon_date = invoice.reconciliation_date
-                    today = date.today()
-                    if today < recon_date:
-                        # Within payment terms: this invoice reconciliation in this data not before this date
-                        invoice.status = InvoiceStatus.PENDING.value
-                        invoice.matched_ledger_id = None
-                        reasoning = (
-                            f"AI Payment Terms Guard: Within payment terms (Net {invoice.payment_terms_days or 30}d). "
-                            f"Payment due: {invoice.due_date}. Scheduled reconciliation date: {recon_date}. "
-                            f"Reconciliation and overdue alerts will activate on {recon_date}."
-                        )
-                    else:
-                        invoice.status = InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value
-                        invoice.matched_ledger_id = None
-                        invoice.ai_reconciliation_scheduled = False
-                        invoice.reconciliation_date = None
-                        invoice.payment_terms_days = None
-                        reasoning = (
-                            f"AI Scheduled Reconciliation: Scheduled date reached ({recon_date}). "
-                            f"No matching bank deposit found for ${inv_amt:,.2f}. "
-                            f"Sent to Exception Review Queue for human review."
-                        )
-                        exception_count += 1
+                    invoice.ai_reconciliation_scheduled = False
+                    invoice.reconciliation_date = None
+                    invoice.payment_terms_days = None
+                    match.is_matched = True
+                    match.matched_invoice_id = invoice.id
+                    consumed_ledgers_in_run[match.id] = invoice.id
+                    if match in available_ledgers:
+                        available_ledgers.remove(match)
+                    paid_count += 1
+                    matched_invoice_ids_phase1.add(invoice.id)
+
+                    details.append({
+                        "invoice_id": invoice.id,
+                        "invoice_number": invoice.invoice_number,
+                        "vendor_name": invoice.vendor_name,
+                        "amount": inv_amt,
+                        "status": "paid",
+                        "matched_ledger_id": match.id,
+                        "notes": reasoning,
+                    })
+
+        # -------------------------------------------------------------------------
+        # Exception & Flagging for Remaining Unmatched Invoices
+        # -------------------------------------------------------------------------
+        for item in pending_invoices:
+            if item["id"] in matched_invoice_ids_phase1:
+                continue
+            invoice = await session.get(Invoice, item["id"])
+            if not invoice:
+                continue
+            inv_amt = round(float(invoice.amount), 2)
+            vendor_tokens = [t.lower() for t in re.split(r"[\s\-_]+", invoice.vendor_name) if len(t) >= 2]
+            acronym = "".join(t[0].lower() for t in vendor_tokens)
+            vendor_normalized = invoice.vendor_name.lower().strip()
+
+            # Check if this invoice has the same amount/vendor as an already consumed ledger in this run
+            duplicate_consumed = None
+            for c_lid, prev_inv_id in consumed_ledgers_in_run.items():
+                c_led = await session.get(BankLedger, c_lid)
+                if c_led and round(float(c_led.received_amount), 2) == inv_amt:
+                    c_desc = c_led.description.lower()
+                    if any(tok in c_desc for tok in vendor_tokens) or (acronym and acronym in c_desc):
+                        duplicate_consumed = (c_lid, prev_inv_id, round(float(c_led.received_amount), 2))
+                        break
+
+            # Check for partial payment
+            partial_match = None
+            for entry in available_ledgers:
+                if entry.id in consumed_ledgers_in_run:
+                    continue
+                entry_amount = round(float(entry.received_amount), 2)
+                desc_lower = entry.description.lower()
+                has_vendor = vendor_normalized in desc_lower or any(tok in desc_lower for tok in vendor_tokens) or (f"inv-{invoice.id}" in desc_lower)
+                if has_vendor and (0 < entry_amount < inv_amt):
+                    partial_match = entry
+                    break
+
+            if duplicate_consumed:
+                invoice.status = InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value
+                invoice.matched_ledger_id = None
+                invoice.ai_reconciliation_scheduled = False
+                invoice.reconciliation_date = None
+                invoice.payment_terms_days = None
+                c_lid, prev_inv_id, c_amt = duplicate_consumed
+                reasoning = (
+                    f"AI Agent Flagged: Duplicate match exception. Bank Ledger #{c_lid} (${c_amt:,.2f}) "
+                    f"matches this amount (${inv_amt:,.2f}) and vendor, but was already reconciled to Invoice #{prev_inv_id}. "
+                    f"No separate bank payment deposit exists for Invoice #{invoice.id}. "
+                    f"Requires human review to request remittance advice or locate missing payment deposit."
+                )
+                exception_count += 1
+            elif partial_match is not None:
+                invoice.status = InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value
+                invoice.matched_ledger_id = None
+                invoice.ai_reconciliation_scheduled = False
+                invoice.reconciliation_date = None
+                invoice.payment_terms_days = None
+                reasoning = (
+                    f"Phase 1 Exception: Single transaction did not fully satisfy invoice (${inv_amt:,.2f}). "
+                    f"Unmatched deposit found in Bank Ledger #{partial_match.id} (${partial_match.received_amount:,.2f}). "
+                    f"Routed to Phase 2 Split Reconciliation for multi-transaction combination review."
+                )
+                invoice.reasoning = reasoning
+                invoice.resolution_notes = reasoning
+                exception_count += 1
+            elif invoice.ai_reconciliation_scheduled and invoice.reconciliation_date:
+                recon_date = invoice.reconciliation_date
+                today = date.today()
+                if today < recon_date:
+                    # Within payment terms: this invoice reconciliation in this data not before this date
+                    invoice.status = InvoiceStatus.PENDING.value
+                    invoice.matched_ledger_id = None
+                    reasoning = (
+                        f"AI Payment Terms Guard: Within payment terms (Net {invoice.payment_terms_days or 30}d). "
+                        f"Payment due: {invoice.due_date}. Scheduled reconciliation date: {recon_date}. "
+                        f"Reconciliation and overdue alerts will activate on {recon_date}."
+                    )
                 else:
-                    # General invoice (ai_reconciliation_scheduled is False)
                     invoice.status = InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value
                     invoice.matched_ledger_id = None
                     invoice.ai_reconciliation_scheduled = False
                     invoice.reconciliation_date = None
                     invoice.payment_terms_days = None
                     reasoning = (
-                        f"AI Agent Flagged: Unmatched invoice. No matching bank deposit located for ${inv_amt:,.2f} "
-                        f"from {invoice.vendor_name}. Transferred to Exception Review Queue for human review."
+                        f"AI Scheduled Reconciliation: Scheduled date reached ({recon_date}). "
+                        f"No matching bank deposit found for ${inv_amt:,.2f}. "
+                        f"Sent to Exception Review Queue for human review."
                     )
                     exception_count += 1
+            else:
+                # General invoice (ai_reconciliation_scheduled is False)
+                invoice.status = InvoiceStatus.EXCEPTION_HUMAN_REVIEW.value
+                invoice.matched_ledger_id = None
+                invoice.ai_reconciliation_scheduled = False
+                invoice.reconciliation_date = None
+                invoice.payment_terms_days = None
+                reasoning = (
+                    f"AI Agent Flagged: Unmatched invoice. No matching bank deposit located for ${inv_amt:,.2f} "
+                    f"from {invoice.vendor_name}. Transferred to Exception Review Queue for human review."
+                )
+                exception_count += 1
 
-                invoice.reasoning = reasoning
-                invoice.resolution_notes = reasoning
-                if not invoice.vendor_email:
-                    invoice.vendor_email = infer_vendor_email(invoice.vendor_name)
+            invoice.reasoning = reasoning
+            invoice.resolution_notes = reasoning
+            if not invoice.vendor_email:
+                invoice.vendor_email = infer_vendor_email(invoice.vendor_name)
 
-                invoice.draft_email_content = None
+            invoice.draft_email_content = None
 
-                details.append({
-                    "invoice_id": invoice.id,
-                    "invoice_number": invoice.invoice_number,
-                    "vendor_name": invoice.vendor_name,
-                    "amount": inv_amt,
-                    "status": invoice.status,
-                    "matched_ledger_id": None,
-                    "notes": reasoning,
-                })
+            details.append({
+                "invoice_id": invoice.id,
+                "invoice_number": invoice.invoice_number,
+                "vendor_name": invoice.vendor_name,
+                "amount": inv_amt,
+                "status": invoice.status,
+                "matched_ledger_id": None,
+                "notes": reasoning,
+            })
 
         await session.commit()
 

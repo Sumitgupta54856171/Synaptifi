@@ -199,6 +199,7 @@ class BankLedgerBase(BaseModel):
     description: str = Field(..., min_length=1, max_length=500, description="Transaction memo or description")
     reference_id: Optional[str] = Field(default=None, description="Bank transaction reference ID")
     user_id: Optional[int] = Field(default=None, description="User ID owner")
+    ai_brand_extraction: Optional[str] = Field(default=None, description="Extracted AI Core Brand Identity")
 
 
 class BankLedgerCreate(BankLedgerBase):
