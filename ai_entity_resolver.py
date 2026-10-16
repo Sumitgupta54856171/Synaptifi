@@ -387,3 +387,135 @@ def is_core_brand_match(brand1: Optional[str], brand2: Optional[str]) -> bool:
         return True
     return False
 
+
+# Dynamic AI Co-Partner / Parent Company Brand Cache: vendor_brand_lower -> Set[ledger_brand_lower]
+_AI_COPARTNER_BRAND_CACHE: Dict[str, Set[str]] = defaultdict(set)
+
+
+async def resolve_copartner_brands_with_ai(
+    vendor_brands: List[str],
+    ledger_brands: List[str],
+) -> Dict[str, Set[str]]:
+    """Ask LLM to dynamically identify corporate parent companies, subsidiaries,
+    acquirers, and payment co-partners between invoice vendor brands and bank ledger brands.
+
+    E.g.:
+    - 'github' <-> 'microsoft' (Microsoft owns GitHub and pays/settles GitHub invoices)
+    - 'linode' <-> 'akamai' (Akamai acquired Linode)
+    - 'aws' <-> 'amazon' (Amazon Web Services / Amazon)
+    - 'slack' <-> 'salesforce' (Salesforce owns Slack)
+    - 'instagram' / 'whatsapp' <-> 'meta'
+
+    Returns mapping: {vendor_brand_lower: Set[ledger_brand_lower]}
+    """
+    clean_v_brands = []
+    seen_v = set()
+    for v in vendor_brands:
+        if not v:
+            continue
+        vb = v.strip().lower()
+        if len(vb) >= 2 and vb not in seen_v:
+            seen_v.add(vb)
+            clean_v_brands.append(vb)
+
+    clean_l_brands = []
+    seen_l = set()
+    for l in ledger_brands:
+        if not l:
+            continue
+        lb = l.strip().lower()
+        if len(lb) >= 2 and lb not in seen_l:
+            seen_l.add(lb)
+            clean_l_brands.append(lb)
+
+    if not clean_v_brands or not clean_l_brands:
+        return {v: _AI_COPARTNER_BRAND_CACHE.get(v, set()) for v in clean_v_brands}
+
+    unresolved_v = [v for v in clean_v_brands if v not in _AI_COPARTNER_BRAND_CACHE]
+    if not unresolved_v:
+        return {v: _AI_COPARTNER_BRAND_CACHE.get(v, set()) for v in clean_v_brands}
+
+    llm = get_react_llm()
+    if llm is None:
+        logger.warning("No LLM available for AI co-partner brand resolution")
+        return {v: _AI_COPARTNER_BRAND_CACHE.get(v, set()) for v in clean_v_brands}
+
+    prompt = f"""You are an autonomous AI CFO Corporate Entity & Parent Company Resolver.
+Your task is to identify corporate parent companies, holding entities, subsidiaries, corporate acquisitions, and payment co-partners between invoice vendor brands and bank ledger brands.
+
+For example:
+- GitHub is owned by Microsoft (Microsoft pays or settles GitHub invoices).
+- Linode was acquired by Akamai (Akamai pays Linode invoices).
+- AWS (Amazon Web Services) is a subsidiary of Amazon (Amazon pays AWS invoices).
+- Slack is owned by Salesforce.
+- Instagram / WhatsApp are owned by Meta / Facebook.
+
+Invoice Vendor Brands:
+{json.dumps(unresolved_v, indent=2)}
+
+Available Bank Ledger Brands:
+{json.dumps(clean_l_brands, indent=2)}
+
+CRITICAL INSTRUCTIONS:
+1. ONLY associate an invoice vendor brand with a bank ledger brand if there is a real, legitimate corporate ownership, parent-subsidiary, merger/acquisition, or direct payment partner relationship in your knowledge base.
+2. DO NOT make arbitrary associations. If a vendor brand has no parent or partner among the bank ledger brands, map it to an empty list [].
+3. Return ONLY a valid JSON dictionary where each key is an Invoice Vendor Brand (lowercase) and each value is a list of matching Bank Ledger Brands (lowercase) from the provided list. Do not include markdown code fences or explanatory text.
+"""
+    try:
+        res = await llm.ainvoke(prompt)
+        content = res.content.strip()
+        match = re.search(r"\{.*\}", content, re.DOTALL)
+        if match:
+            content = match.group(0)
+        elif content.startswith("```"):
+            content = re.sub(r"^```(?:json)?\n", "", content)
+            content = re.sub(r"\n```$", "", content)
+
+        mapping = json.loads(content)
+        for v, partners in mapping.items():
+            v_clean = str(v).strip().lower()
+            if isinstance(partners, list):
+                partner_set = set(str(p).strip().lower() for p in partners if p and str(p).strip().lower() in clean_l_brands)
+            elif isinstance(partners, str) and partners.strip().lower() in clean_l_brands:
+                partner_set = {partners.strip().lower()}
+            else:
+                partner_set = set()
+            _AI_COPARTNER_BRAND_CACHE[v_clean] = partner_set
+            if partner_set:
+                logger.info("🏢 AI Co-Partner Resolution: '%s' -> %s", v_clean, list(partner_set))
+    except Exception as e:
+        logger.warning("AI Co-Partner brand resolution failed: %s", e)
+
+    return {v: _AI_COPARTNER_BRAND_CACHE.get(v, set()) for v in clean_v_brands}
+
+
+async def get_copartner_brands_async(
+    vendor_brand: str,
+    available_ledger_brands: Optional[List[str]] = None,
+) -> Set[str]:
+    """Retrieve verified co-partner / parent company brands for an invoice vendor brand."""
+    if not vendor_brand:
+        return set()
+    vb = vendor_brand.strip().lower()
+    if vb in _AI_COPARTNER_BRAND_CACHE:
+        return _AI_COPARTNER_BRAND_CACHE[vb]
+
+    if available_ledger_brands:
+        await resolve_copartner_brands_with_ai([vb], available_ledger_brands)
+        return _AI_COPARTNER_BRAND_CACHE.get(vb, set())
+
+    return set()
+
+
+def is_copartner_brand_match(vendor_brand: Optional[str], ledger_brand: Optional[str]) -> bool:
+    """Check if ledger_brand is a verified corporate parent / subsidiary / co-partner of vendor_brand."""
+    if not vendor_brand or not ledger_brand:
+        return False
+    vb = vendor_brand.strip().lower()
+    lb = ledger_brand.strip().lower()
+    if not vb or not lb:
+        return False
+    partners = _AI_COPARTNER_BRAND_CACHE.get(vb, set())
+    return lb in partners
+
+
