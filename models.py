@@ -1091,6 +1091,7 @@ class VendorAssociationHistory(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
     vendor_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     bank_party_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    ai_brand_extraction: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     verified_by_user_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     source_invoice_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
@@ -1099,7 +1100,7 @@ class VendorAssociationHistory(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     def __repr__(self) -> str:
-        return f"<VendorAssociationHistory(id={self.id}, vendor='{self.vendor_name}', bank_party='{self.bank_party_name}')>"
+        return f"<VendorAssociationHistory(id={self.id}, vendor='{self.vendor_name}', bank_party='{self.bank_party_name}', brand='{self.ai_brand_extraction}')>"
 
 
 

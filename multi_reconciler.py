@@ -672,27 +672,6 @@ async def apply_multi_match(
 
     invoice.resolution_notes = audit_notes
     invoice.reasoning = audit_notes
-
-    # Record vendor transaction association history upon human CFO approval (used in Phase 2 & 4)
-    try:
-        from ai_entity_resolver import extract_party_from_description
-        from models import VendorAssociationHistory
-        for l in ledgers:
-            party = extract_party_from_description(l.description or "")
-            if party and party.upper() != invoice.vendor_name.upper():
-                assoc = VendorAssociationHistory(
-                    vendor_name=invoice.vendor_name.strip(),
-                    bank_party_name=party.strip(),
-                    verified_by_user_id=user_id,
-                    source_invoice_id=invoice.id,
-                    notes=notes or "Approved via CFO Split Match Review",
-                    user_id=user_id,
-                    company_id=invoice.company_id,
-                )
-                db.add(assoc)
-    except Exception as e:
-        logger.warning("Could not record vendor association history: %s", e)
-
     await db.commit()
     await db.refresh(invoice)
 

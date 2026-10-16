@@ -40,30 +40,8 @@ _PARTY_TO_VENDOR_EXCLUSIVE: Dict[str, Set[str]] = defaultdict(set)
 
 
 async def load_historical_vendor_associations(db, user_id: Optional[int] = None) -> None:
-    """Load verified vendor-to-bank-party links (Sigma history) into memory.
-    Enforces exclusive mapping across Phase 1, Phase 2, Phase 3, Phase 4, and Phase 5:
-    e.g. 'MICROSOFT CORPORATION INDIA PVT LTD' is locked to 'GITHUB INC' (and 'ADOBE INC' if mapped).
-    """
-    try:
-        from sqlalchemy import select, or_
-        from models import VendorAssociationHistory
-        q = select(VendorAssociationHistory.vendor_name, VendorAssociationHistory.bank_party_name)
-        if user_id is not None and user_id != 0:
-            q = q.where(or_(VendorAssociationHistory.user_id == user_id, VendorAssociationHistory.user_id.is_(None)))
-        res = await db.execute(q)
-        for v_name, b_party in res.all():
-            if v_name and b_party:
-                v_clean = v_name.strip().upper()
-                p_raw = b_party.strip().upper()
-                p_clean = clean_party_name(b_party)
-                for p in {p_raw, p_clean}:
-                    if p:
-                        _AI_VENDOR_MAPPING_CACHE[v_clean] = p
-                        _AI_VERIFIED_PAIRS[f"{v_clean}||{p}"] = True
-                        _PARTY_TO_VENDOR_EXCLUSIVE[p].add(v_clean)
-                logger.info("🔒 Loaded Exclusive Vendor Association: '%s' <-> '%s'", v_clean, p_clean or p_raw)
-    except Exception as e:
-        logger.warning("Could not load vendor associations into ai_entity_resolver: %s", e)
+    """Historical vendor association logic removed as requested."""
+    pass
 
 
 def extract_party_from_description(description: str) -> str:
@@ -167,19 +145,6 @@ async def is_description_for_vendor_ai(vendor_name: str, description: str, enfor
     cache_key = f"{v_upper}||{p_upper}"
     if enforce_exclusive and cache_key in _AI_VERIFIED_PAIRS:
         return _AI_VERIFIED_PAIRS[cache_key]
-
-    # Check strict exclusive party-to-vendor reservation (Sigma history)
-    p_clean = clean_party_name(party)
-    if enforce_exclusive:
-        owner_vendors = _PARTY_TO_VENDOR_EXCLUSIVE.get(p_upper) or _PARTY_TO_VENDOR_EXCLUSIVE.get(p_clean)
-        if owner_vendors:
-            if v_upper in owner_vendors:
-                _AI_VERIFIED_PAIRS[cache_key] = True
-                return True
-            else:
-                # Exclusively reserved for different vendor(s)! Block matching with this vendor!
-                _AI_VERIFIED_PAIRS[cache_key] = False
-                return False
 
     # Fast direct substring check first
     v_clean = re.sub(r"[^\w\s]", " ", vendor_name.lower())
