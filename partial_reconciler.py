@@ -216,16 +216,6 @@ async def scan_partial_matches(
     active_partial_invoices: List[Dict[str, Any]] = []
     used_ledger_ids: Set[int] = set()
 
-    from split_agent import _load_vendor_association_history
-    vendor_history_aliases = await _load_vendor_association_history(db, user_id)
-    party_to_vendors: Dict[str, Set[str]] = defaultdict(set)
-    for v_upper, aliases in vendor_history_aliases.items():
-        for p_upper in aliases:
-            party_to_vendors[p_upper].add(v_upper)
-            p_c = clean_party_name(p_upper)
-            if p_c:
-                party_to_vendors[p_c].add(v_upper)
-
     for inv in invoices:
         already_paid, linked_ids = await get_invoice_already_paid(inv, db)
         remaining_balance = round(float(inv.amount) - already_paid, 2)
@@ -354,14 +344,11 @@ async def scan_partial_matches(
             if ledger.id in used_ledger_ids or ledger.id in rejected_lids:
                 continue
 
-            # Strict Pattern Isolation: If transaction party is bound to specific vendor(s), only allow those vendors
-            l_party = extract_party_from_description(ledger.description or "")
-            if l_party:
-                l_p_upper = l_party.upper().strip()
-                l_p_clean = clean_party_name(l_party)
-                bound_vendors = party_to_vendors.get(l_p_upper, set()) | party_to_vendors.get(l_p_clean, set())
-                if bound_vendors and inv.vendor_name.upper().strip() not in bound_vendors:
-                    # Blocked: this transaction belongs exclusively to other vendor(s) (e.g. GitHub / Adobe)
+            l_brand = getattr(ledger, "ai_brand_extraction", None)
+            if l_brand:
+                from ai_entity_resolver import get_core_brand_sync, is_core_brand_match
+                inv_brand = get_core_brand_sync(inv.vendor_name)
+                if not is_core_brand_match(inv_brand, l_brand):
                     continue
 
             ledger_amt = round(float(ledger.received_amount), 2)
@@ -465,23 +452,6 @@ async def accept_partial_match(
 
     if ledger.is_matched or ledger.matched_invoice_id is not None:
         raise ValueError(f"Bank transaction #{ledger_id} is already matched to Invoice #{ledger.matched_invoice_id}.")
-
-    # Strict Pattern Isolation: Verify transaction is not bound exclusively to another vendor
-    from split_agent import _load_vendor_association_history
-    vendor_history_aliases = await _load_vendor_association_history(db, user_id)
-    l_party = extract_party_from_description(ledger.description or "")
-    if l_party:
-        l_p_upper = l_party.upper().strip()
-        l_p_clean = clean_party_name(l_party)
-        bound_vendors = {
-            v for v, aliases in vendor_history_aliases.items()
-            if l_p_upper in aliases or l_p_clean in aliases
-        }
-        if bound_vendors and invoice.vendor_name.upper().strip() not in bound_vendors:
-            raise ValueError(
-                f"Pattern isolation error: Transaction #{ledger.id} ('{l_party}') is bound exclusively to {', '.join(bound_vendors)}. "
-                f"It cannot be matched to invoice for '{invoice.vendor_name}'."
-            )
 
     # 3. Mark Bank Ledger as Matched
     ledger.is_matched = True

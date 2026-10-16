@@ -112,6 +112,8 @@ async def init_db() -> None:
             await conn.execute(text("ALTER TABLE bank_ledger ADD COLUMN IF NOT EXISTS reference_id VARCHAR(100);"))
             await conn.execute(text("ALTER TABLE bank_ledger ADD COLUMN IF NOT EXISTS ai_brand_extraction VARCHAR(255);"))
             await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_bank_ledger_ai_brand ON bank_ledger(ai_brand_extraction);"))
+            await conn.execute(text("ALTER TABLE vendor_association_history ADD COLUMN IF NOT EXISTS ai_brand_extraction VARCHAR(255);"))
+            await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_vendor_assoc_ai_brand ON vendor_association_history(ai_brand_extraction);"))
             
             # Add user_id column to tables if not present
             await conn.execute(text("ALTER TABLE invoices ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;"))

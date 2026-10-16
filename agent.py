@@ -556,14 +556,12 @@ async def _fallback_reconciliation(
         from ai_entity_resolver import (
             extract_party_from_description,
             resolve_vendors_with_ai,
-            load_historical_vendor_associations,
             resolve_core_brands_with_ai,
             get_core_brand_sync,
             is_core_brand_match,
             resolve_copartner_brands_with_ai,
             is_copartner_brand_match,
         )
-        await load_historical_vendor_associations(session, user_id)
         distinct_parties = sorted(list(set(extract_party_from_description(l.description) for l in available_ledgers if l.description)))
         distinct_parties = [p for p in distinct_parties if p and len(p) >= 3]
         if distinct_vendors and distinct_parties:

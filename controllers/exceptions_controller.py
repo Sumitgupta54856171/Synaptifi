@@ -249,23 +249,6 @@ async def resolve_exception(
                 if led_rec:
                     led_rec.is_matched = True
                     led_rec.matched_invoice_id = invoice.id
-                    try:
-                        from ai_entity_resolver import extract_party_from_description
-                        from models import VendorAssociationHistory
-                        party = extract_party_from_description(led_rec.description or "")
-                        if party and party.upper() != invoice.vendor_name.upper():
-                            assoc = VendorAssociationHistory(
-                                vendor_name=invoice.vendor_name.strip(),
-                                bank_party_name=party.strip(),
-                                verified_by_user_id=uid,
-                                source_invoice_id=invoice.id,
-                                notes=payload.notes or "Approved via CFO Exception Review",
-                                user_id=uid,
-                                company_id=invoice.company_id,
-                            )
-                            db.add(assoc)
-                    except Exception as e:
-                        logger.warning("Could not record vendor association: %s", e)
             invoice.matched_ledger_id = ledger_ids_to_match[0]
             if len(ledger_ids_to_match) > 1:
                 invoice.matched_ledger_ids = json.dumps(ledger_ids_to_match)
