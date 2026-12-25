@@ -40,7 +40,7 @@ export function FraudUploadZone({ onFileUpload, uploading }: FraudUploadZoneProp
             {uploading ? 'Extracting & Running 4-Tier Fraud Checks...' : 'Drop Invoice Document or CSV for Fraud Audit'}
           </h3>
           <p className="text-xs text-muted-foreground max-w-md mt-1">
-            Supports PDF, PNG, JPG, or CSV batches up to 15MB. Qwen Vision extracts bank details, sender email, Tax ID, and addresses automatically.
+            Supports PDF, PNG, JPG, or CSV batches up to 15MB. Fireworks extracts bank details, sender email, Tax ID, and addresses automatically.
           </p>
           <div className="flex items-center gap-2 mt-3">
             <Badge variant="outline" className="text-[10px] uppercase font-mono">PDF</Badge>

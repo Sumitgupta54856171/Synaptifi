@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { BookOpen, LayoutDashboard, LogIn, Menu, X, ArrowUpRight } from 'lucide-react'
+import { LayoutDashboard, LogIn, Menu, X, ArrowUpRight } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { useAuth } from '../../context/AuthContext'
 
@@ -33,21 +33,19 @@ export function DocsNavbar({ onSelectSection }: DocsNavbarProps) {
         {/* Brand & Badge */}
         <div className="flex items-center gap-6">
           <Link to="/docs" className="flex items-center gap-2.5 group">
-            <div className="h-9 w-9 rounded-xl bg-linear-to-tr from-indigo-600 to-violet-500 text-white flex items-center justify-center shadow-xs group-hover:scale-105 transition-transform">
-              <BookOpen className="h-5 w-5" />
-            </div>
+            <img src="/mark.svg" alt="" className="size-9" />
             <div className="flex items-center gap-2">
               <span className="font-bold text-base sm:text-lg tracking-tight text-foreground">
                 Synapti<span className="text-indigo-600">Fi</span>
               </span>
-              <Badge variant="outline" className="bg-indigo-50/50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800 text-[10px] font-mono py-0">
+              <Badge variant="outline" className="hidden sm:inline-flex bg-indigo-50/50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800 text-[10px] font-mono py-0">
                 Help Center
               </Badge>
             </div>
           </Link>
 
           {/* Desktop Category Shortcut Nav */}
-          <nav className="hidden lg:flex items-center gap-1 text-xs">
+          <nav className="hidden xl:flex items-center gap-1 text-xs">
             {quickNav.map((item) => (
               <button
                 key={item.id}
@@ -86,7 +84,7 @@ export function DocsNavbar({ onSelectSection }: DocsNavbarProps) {
           <button
             type="button"
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-            className="lg:hidden p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
+            className="xl:hidden p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
             aria-label="Toggle Navigation"
           >
             {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
@@ -96,7 +94,7 @@ export function DocsNavbar({ onSelectSection }: DocsNavbarProps) {
 
       {/* Mobile Drawer */}
       {mobileMenuOpen && (
-        <div className="lg:hidden border-t border-border bg-background p-4 space-y-2">
+        <div className="xl:hidden border-t border-border bg-background p-4 space-y-2">
           <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider mb-2">
             Documentation Modules
           </div>

@@ -25,11 +25,11 @@ export const DashboardCriticalExceptions: React.FC<DashboardCriticalExceptionsPr
   return (
     <Card className="lg:col-span-2 shadow-xs border-border/80 bg-card text-card-foreground flex flex-col justify-between">
       <CardHeader className="pb-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-wrap gap-2 items-center justify-between">
+          <div className="flex flex-wrap items-center gap-2">
             <AlertTriangle className="h-4 w-4 text-rose-500" />
             <CardTitle className="text-sm font-bold">
-              Critical Exception Watchlist
+              Critical exceptions
             </CardTitle>
             <Badge variant="outline" className="text-[10px] border-rose-500/30 text-rose-600 dark:text-rose-400">
               {exceptionInvoicesCount} Pending Resolution
@@ -62,12 +62,12 @@ export const DashboardCriticalExceptions: React.FC<DashboardCriticalExceptionsPr
                 key={exc.id}
                 className="flex flex-col sm:flex-row sm:items-center justify-between p-3 rounded-xl bg-muted/40 border border-border/70 gap-2 text-xs"
               >
-                <div className="flex items-center gap-2.5">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <div className="h-8 w-8 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 flex items-center justify-center font-bold text-xs shrink-0">
                     !
                   </div>
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold text-foreground">{exc.vendor_name}</span>
                       <span className="font-mono text-muted-foreground">#INV-{exc.id}</span>
                     </div>

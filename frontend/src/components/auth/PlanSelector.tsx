@@ -12,22 +12,23 @@ export function PlanSelector({ selectedPlan, onSelectPlan }: PlanSelectorProps) 
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between">
-        <label className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+        <label className="text-xs font-semibold text-foreground flex flex-wrap items-center gap-1.5">
           <Briefcase className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-          Select Plan & Tenancy Tier
+          Choose your plan
         </label>
         <span className="text-[10px] text-muted-foreground">Select one option</span>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+      <div className="grid min-[350px]:grid-cols-2 gap-2.5">
         {REGISTRATION_PLANS.map((p) => {
           const isSelected = selectedPlan === p.id
           return (
-            <div
+            <button
+              type="button" aria-pressed={isSelected}
               key={p.id}
               onClick={() => onSelectPlan(p.id)}
               className={cn(
-                'relative rounded-xl border p-3 cursor-pointer transition-all duration-150 select-none flex flex-col justify-between',
+                'relative text-left rounded-xl border p-2 sm:p-3 cursor-pointer transition-all duration-150 select-none flex flex-col justify-between',
                 isSelected
                   ? 'border-indigo-600 bg-indigo-50/60 dark:bg-indigo-950/40 ring-1 ring-indigo-600'
                   : 'border-border bg-background hover:bg-muted/50'
@@ -35,7 +36,7 @@ export function PlanSelector({ selectedPlan, onSelectPlan }: PlanSelectorProps) 
             >
               <div className="flex items-start justify-between gap-1.5">
                 <div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-xs font-bold text-foreground">{p.name}</span>
                     {p.badge && (
                       <Badge
@@ -65,12 +66,12 @@ export function PlanSelector({ selectedPlan, onSelectPlan }: PlanSelectorProps) 
 
               <div className="mt-2 pt-2 border-t border-border/50 text-[10.5px] space-y-1">
                 <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">Schema Role:</span>
+                  <span className="text-muted-foreground">Role</span>
                   <span className="font-semibold text-foreground">{p.role}</span>
                 </div>
                 <p className="text-muted-foreground/90 leading-snug">{p.seats}</p>
               </div>
-            </div>
+            </button>
           )
         })}
       </div>

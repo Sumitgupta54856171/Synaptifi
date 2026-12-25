@@ -40,7 +40,7 @@ export const AlertsHeader: React.FC<AlertsHeaderProps> = ({
           className="cursor-pointer h-9 px-3"
         >
           <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
-          <span className="hidden sm:inline">Refresh</span>
+          <span>Refresh</span>
         </Button>
 
         <Button
@@ -50,7 +50,7 @@ export const AlertsHeader: React.FC<AlertsHeaderProps> = ({
           className="cursor-pointer h-9 px-3"
         >
           <Download className="h-4 w-4 mr-2" />
-          <span className="hidden sm:inline">Export CSV</span>
+          <span>Export CSV</span>
         </Button>
 
         <Button
@@ -59,7 +59,7 @@ export const AlertsHeader: React.FC<AlertsHeaderProps> = ({
           className="bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs cursor-pointer h-9 px-3"
         >
           <Mail className="h-4 w-4 mr-2" />
-          <span className="hidden sm:inline">Send CSV to Email</span>
+          <span>Send CSV to Email</span>
         </Button>
       </div>
     </div>

@@ -25,7 +25,7 @@ export function ReconciliationHeader({
               <Bot className="h-5 w-5" />
             </span>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-lg sm:text-2xl font-bold tracking-tight text-foreground">
                   Autonomous AI Reconciliation Engine
                 </h1>
@@ -39,7 +39,7 @@ export function ReconciliationHeader({
             </div>
           </div>
           <p className="text-xs sm:text-sm text-muted-foreground max-w-2xl leading-relaxed">
-            Autonomous 3-way matching for vendor invoices and bank transactions. Ambiguities, partial payments, and discrepancies are routed to this review queue with AI diagnostics.
+            Match payments, update open balances and review unresolved invoices.
           </p>
         </div>
 

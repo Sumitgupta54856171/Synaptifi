@@ -1,27 +1,35 @@
-import { FileSpreadsheet, ShieldCheck } from 'lucide-react'
-import { Badge } from '../ui/badge'
+import { useState } from 'react'
+import { CircleHelp, ArrowUpRight } from 'lucide-react'
+import { Link } from 'react-router-dom'
+
+const features = [
+  ['Finance on', 'autopilot.', 'Automate reconciliation, track cash flow, and stay audit-ready.'],
+  ['Match with', 'confidence.', 'Compare invoices with payments and flag exceptions for review.'],
+  ['See cash flow', 'clearly.', 'Track incoming payments and upcoming expenses in one place.'],
+]
 
 export function AuthHeader() {
+  const [index, setIndex] = useState(0)
+  const [title, accent, description] = features[index]
   return (
-    <div className="text-center mb-6">
-      <div className="inline-flex items-center justify-center h-14 w-14 rounded-2xl bg-indigo-600 text-white shadow-xl shadow-indigo-600/25 mb-3">
-        <FileSpreadsheet className="w-7 h-7" />
-      </div>
-      <h1 className="text-2xl font-extrabold tracking-tight text-foreground">
-        SynaptiFi CFO
-      </h1>
-      <p className="text-xs text-muted-foreground mt-1">
-        Autonomous Finance Operations • Financial Reconciliation & Audit
-      </p>
-      <div className="flex items-center justify-center gap-2 mt-2.5">
-        <Badge
-          variant="outline"
-          className="bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800 text-[10px] py-0.5 px-2.5"
-        >
-          <ShieldCheck className="w-3 h-3 mr-1" />
-          Enterprise Authentication & Tenancy
-        </Badge>
-      </div>
-    </div>
+    <>
+      <header className="access-bar">
+        <div className="wordmark"><img src="/mark.svg" alt="" />SynaptiFi</div>
+        <Link to="/docs"><CircleHelp size={17} />Help center<ArrowUpRight size={15} /></Link>
+      </header>
+      <aside className="showcase" aria-label="Workspace features">
+        <img src="/synaptifi.webp" className="sculpture" alt="" />
+        <div aria-live="polite" key={index} className="feature-copy">
+          <h2>{title} <span>{accent}</span></h2>
+          <p>{description}</p>
+        </div>
+        <div className="feature-picker">
+          {features.map(([start, end], i) => (
+            <button key={start} aria-label={start + ' ' + end} aria-pressed={i === index}
+              onClick={() => setIndex(i)} />
+          ))}
+        </div>
+      </aside>
+    </>
   )
 }

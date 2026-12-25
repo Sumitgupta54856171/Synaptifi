@@ -25,9 +25,9 @@ import json
 import pytest
 from sqlalchemy import select, text
 
-from database import engine, init_db, AsyncSessionLocal
-from models import Invoice, BankLedger, InvoiceStatus, User
-from ai_search_agent import run_ai_search_agent
+from backend.db.database import engine, init_db, AsyncSessionLocal
+from backend.db.models import Invoice, BankLedger, InvoiceStatus, User
+from backend.ai.ai_search_agent import run_ai_search_agent
 
 
 @pytest.fixture(autouse=True)

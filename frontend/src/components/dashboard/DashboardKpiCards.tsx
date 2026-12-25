@@ -33,12 +33,12 @@ export const DashboardKpiCards: React.FC<DashboardKpiCardsProps> = ({
     }).format(val)
 
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 lg:gap-4">
-      {/* Total Invoiced Volume */}
+    <div className="metrics grid grid-cols-2 xl:grid-cols-4 gap-3 lg:gap-4">
+      {/* Invoiced */}
       <Card className="shadow-xs border-border/80 bg-card text-card-foreground">
         <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
-          <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            Total Invoiced Volume
+          <CardTitle className="text-sm font-semibold text-muted-foreground">
+            Invoiced
           </CardTitle>
           <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400">
             <DollarSign className="h-4 w-4" />
@@ -49,7 +49,7 @@ export const DashboardKpiCards: React.FC<DashboardKpiCardsProps> = ({
             {loading ? '—' : formatCurrency(totalInvoiceAmount)}
           </div>
           <div className="flex items-center justify-between mt-1 text-xs text-muted-foreground">
-            <span>{totalInvoices} Invoices Tracked</span>
+            <span>{totalInvoices} invoices</span>
             <span className="text-emerald-600 font-medium flex items-center gap-0.5">
               <ArrowUpRight className="h-3 w-3" /> Active
             </span>
@@ -60,8 +60,8 @@ export const DashboardKpiCards: React.FC<DashboardKpiCardsProps> = ({
       {/* Reconciled / Paid Amount */}
       <Card className="shadow-xs border-border/80 bg-card text-card-foreground">
         <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
-          <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            Reconciled & Paid
+          <CardTitle className="text-sm font-semibold text-muted-foreground">
+            Paid
           </CardTitle>
           <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400">
             <ShieldCheck className="h-4 w-4" />
@@ -72,19 +72,19 @@ export const DashboardKpiCards: React.FC<DashboardKpiCardsProps> = ({
             {loading ? '—' : `${reconciliationRate.toFixed(1)}%`}
           </div>
           <div className="flex items-center justify-between mt-1 text-xs text-muted-foreground">
-            <span>{paidInvoices} Reconciled & Paid</span>
+            <span>{paidInvoices} Paid</span>
             <span className="font-semibold text-foreground">
-              {stats ? formatCurrency(stats.total_ledger_amount) : '$0'}
+              {stats?.total_ledger_amount != null ? formatCurrency(stats.total_ledger_amount) : '$0'}
             </span>
           </div>
         </CardContent>
       </Card>
 
-      {/* Pending Matching */}
+      {/* Pending */}
       <Card className="shadow-xs border-border/80 bg-card text-card-foreground">
         <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
-          <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            Pending Matching
+          <CardTitle className="text-sm font-semibold text-muted-foreground">
+            Pending
           </CardTitle>
           <div className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400">
             <Clock className="h-4 w-4" />
@@ -106,8 +106,8 @@ export const DashboardKpiCards: React.FC<DashboardKpiCardsProps> = ({
       {/* Exceptions & Review Queue */}
       <Card className="shadow-xs border-border/80 bg-card text-card-foreground">
         <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
-          <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            Exceptions Queue
+          <CardTitle className="text-sm font-semibold text-muted-foreground">
+            Exceptions
           </CardTitle>
           <div className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400">
             <AlertTriangle className="h-4 w-4" />

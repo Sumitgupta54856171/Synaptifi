@@ -3,8 +3,8 @@
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from main import app
-from services.rate_limiter import limiter
+from backend.main import app
+from backend.core.rate_limiter import limiter
 
 
 @pytest.mark.asyncio

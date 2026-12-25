@@ -10,7 +10,7 @@ export function SocialLoginButtons({
   disabled,
 }: SocialLoginButtonsProps) {
   return (
-    <div className="space-y-2.5">
+    <div className="providers">
       <div className="grid grid-cols-2 gap-2.5">
         <button
           type="button"
@@ -56,10 +56,9 @@ export function SocialLoginButtons({
         </button>
       </div>
 
-      <div className="relative flex items-center justify-center my-3">
-        <div className="border-t border-border w-full" />
-        <span className="bg-card px-3 text-[10px] uppercase font-semibold tracking-wider text-muted-foreground absolute">
-          Or email sign in
+      <div className="divider">
+        <span className="text-muted-foreground">
+          or continue with email
         </span>
       </div>
     </div>

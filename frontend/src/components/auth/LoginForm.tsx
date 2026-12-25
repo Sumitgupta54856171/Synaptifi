@@ -1,5 +1,5 @@
 import type { FormEvent } from 'react'
-import { Mail, Lock, Eye, EyeOff, Loader2, ArrowRight, Sparkles } from 'lucide-react'
+import { Mail, Lock, Eye, EyeOff, Loader2, ArrowRight, Play } from 'lucide-react'
 import { Button } from '../ui/button'
 import { Input } from '../ui/input'
 import { SocialLoginButtons } from './SocialLoginButtons'
@@ -32,7 +32,7 @@ export function LoginForm({
   onGithubOAuth,
 }: LoginFormProps) {
   return (
-    <div className="space-y-4 animate-in fade-in">
+    <div className="login-stack">
       {/* Social OAuth Options */}
       <SocialLoginButtons
         onGoogleOAuth={onGoogleOAuth}
@@ -41,14 +41,14 @@ export function LoginForm({
       />
 
       <form onSubmit={onSubmit} className="space-y-4">
-        <div className="space-y-1.5">
-          <label className="text-xs font-medium text-foreground flex items-center gap-1.5">
+        <div className="login-field">
+          <label htmlFor="field-0" className="text-xs font-medium text-foreground flex items-center gap-1.5">
             <Mail className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-            Work Email Address
+            Work email
           </label>
-          <Input
+          <Input id="field-0"
             type="email"
-            placeholder="executive@synaptifi.com"
+            placeholder="you@company.com"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             className="bg-background border-input focus:border-indigo-500 text-xs py-2 text-foreground"
@@ -56,15 +56,15 @@ export function LoginForm({
           />
         </div>
 
-        <div className="space-y-1.5">
-          <label className="text-xs font-medium text-foreground flex items-center justify-between">
+        <div className="login-field">
+          <label htmlFor="field-1" className="text-xs font-medium text-foreground flex items-center justify-between">
             <span className="flex items-center gap-1.5">
               <Lock className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
               Password
             </span>
           </label>
           <div className="relative">
-            <Input
+            <Input id="field-1"
               type={showPassword ? 'text' : 'password'}
               placeholder="••••••••••••"
               value={password}
@@ -74,6 +74,7 @@ export function LoginForm({
             />
             <button
               type="button"
+              aria-label={showPassword ? "Hide password" : "Show password"}
               onClick={() => setShowPassword(!showPassword)}
               className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
             >
@@ -94,7 +95,7 @@ export function LoginForm({
             </>
           ) : (
             <>
-              <span>Sign In to Dashboard</span>
+              <span>Sign in</span>
               <ArrowRight className="w-4 h-4" />
             </>
           )}
@@ -102,19 +103,16 @@ export function LoginForm({
       </form>
 
       {/* Demo Access Button */}
-      <div className="pt-2 border-t border-border">
+      <div className="demo-access">
         <button
           type="button"
           onClick={onDemoAccess}
           disabled={isSubmitting}
           className="w-full py-2.5 px-3 rounded-xl border border-dashed border-indigo-300 dark:border-indigo-800 bg-indigo-50/50 dark:bg-indigo-950/30 hover:bg-indigo-100/70 dark:hover:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 text-xs font-semibold flex items-center justify-center gap-2 transition-all group cursor-pointer"
         >
-          <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400 group-hover:rotate-12 transition-transform" />
-          <span>One-Click Instant Demo CFO Access</span>
+          <Play className="w-4 h-4 text-indigo-600 dark:text-indigo-400 group-hover:rotate-12 transition-transform" />
+          <span>Explore demo workspace</span>
         </button>
-        <p className="text-[10px] text-center text-muted-foreground mt-1.5">
-          Instantly preview autonomous reconciliation without credentials
-        </p>
       </div>
     </div>
   )

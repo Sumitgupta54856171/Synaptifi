@@ -47,7 +47,7 @@ export function BillingHeader({
           className="border-indigo-500/30 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs gap-1.5 h-9 px-3"
         >
           <CreditCard className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">
+          <span>
             {portalLoading ? 'Opening Portal...' : 'Stripe Portal'}
           </span>
         </Button>
@@ -60,7 +60,7 @@ export function BillingHeader({
           className="border-slate-300 dark:border-zinc-700 text-xs gap-1.5 h-9 px-3"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-          <span className="hidden sm:inline">Refresh</span>
+          <span>Refresh</span>
         </Button>
 
         {isTrial && (

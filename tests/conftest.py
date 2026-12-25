@@ -16,7 +16,7 @@ os.environ["DATABASE_URL"] = test_db_url
 os.environ["TEST_DATABASE_URL"] = test_db_url
 
 import pytest
-from database import DATABASE_URL, engine
+from backend.db.database import DATABASE_URL, engine
 
 @pytest.fixture(scope="session", autouse=True)
 def verify_test_database_safety():

@@ -8,13 +8,13 @@ from datetime import date
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
-from database import Base
-from models import BankLedger, Invoice, InvoiceStatus, User
-from shortfall_evaluator import (
+from backend.db.database import Base
+from backend.db.models import BankLedger, Invoice, InvoiceStatus, User
+from backend.reconciliation.shortfall_evaluator import (
     evaluate_shortfall_5_layers,
     parse_special_instruction_overrides,
 )
-from reconciliation_auditor import (
+from backend.reconciliation.reconciliation_auditor import (
     audit_user_reconciliation,
     resolve_duplicate_matches_for_user,
 )

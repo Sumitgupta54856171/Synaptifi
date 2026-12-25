@@ -53,9 +53,9 @@ export function InvoiceStatsCards({ invoices }: InvoiceStatsCardsProps) {
         const Icon = stat.icon
         return (
           <Card key={idx} className="shadow-xs border-border">
-            <CardContent className="p-4 sm:p-5 flex items-center justify-between">
+            <CardContent className="px-3 sm:px-5 flex items-center justify-between">
               <div>
-                <p className="text-[11px] font-mono text-muted-foreground uppercase tracking-wider">
+                <p className="text-xs font-semibold text-muted-foreground">
                   {stat.title}
                 </p>
                 <p className="text-xl sm:text-2xl font-black text-foreground mt-0.5">
@@ -63,7 +63,7 @@ export function InvoiceStatsCards({ invoices }: InvoiceStatsCardsProps) {
                 </p>
                 <p className="text-[11px] text-muted-foreground mt-0.5">{stat.desc}</p>
               </div>
-              <div className={`p-2.5 sm:p-3 rounded-xl ${stat.bg} ${stat.color}`}>
+              <div className={`p-1.5 sm:p-3 rounded-xl ${stat.bg} ${stat.color}`}>
                 <Icon className="h-5 w-5" />
               </div>
             </CardContent>

@@ -53,7 +53,7 @@ export function CashFlowHeader({
           title="Consolidate cash flows across all legal entities in this organization"
         >
           <Building2 className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">{consolidated ? 'Consolidated' : 'Single Entity'}</span>
+          <span>{consolidated ? 'Consolidated' : 'Single Entity'}</span>
         </Button>
 
         {/* Export JSON Audit Button */}
@@ -65,7 +65,7 @@ export function CashFlowHeader({
           className="gap-1.5 h-8 text-xs font-semibold shadow-xs cursor-pointer"
         >
           <Download className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Export</span>
+          <span>Export</span>
         </Button>
 
         {/* Refresh Button */}
@@ -77,7 +77,7 @@ export function CashFlowHeader({
           className="gap-1.5 h-8 text-xs font-semibold shadow-xs cursor-pointer"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-          <span className="hidden sm:inline">Sync</span>
+          <span>Sync</span>
         </Button>
       </div>
     </div>

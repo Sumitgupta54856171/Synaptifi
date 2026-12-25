@@ -1,3 +1,5 @@
+import { MatchingRules } from './MatchingRules'
+import type { MatchingSettings } from '@/types'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -18,6 +20,8 @@ import {
 import type { ReconciliationAuditReport } from '../../types'
 
 interface ReconciliationControlsProps {
+  settings: MatchingSettings
+  onSettingsChange: (settings: MatchingSettings) => void
   showConfigPanel: boolean
   specialInstructions: string
   feeCutMode: 'auto' | 'custom' | '1.0' | '1.5' | '2.0' | '2.5' | '3.0'
@@ -34,6 +38,8 @@ interface ReconciliationControlsProps {
 }
 
 export function ReconciliationControls({
+  settings,
+  onSettingsChange,
   showConfigPanel,
   specialInstructions,
   feeCutMode,
@@ -57,7 +63,7 @@ export function ReconciliationControls({
         <div className="flex items-center gap-2">
           <SlidersHorizontal className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
           <h2 className="text-sm sm:text-base font-semibold text-foreground">
-            AI Reconciliation Controls &amp; 5-Layer Fee Protocol
+            Reconciliation settings
           </h2>
           <Badge
             variant="outline"
@@ -88,6 +94,7 @@ export function ReconciliationControls({
 
       {showConfigPanel && (
         <div className="space-y-4 pt-1">
+          <MatchingRules settings={settings} onChange={onSettingsChange} />
           {/* Row 1: Special Instructions */}
           <div className="space-y-2">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
@@ -96,13 +103,13 @@ export function ReconciliationControls({
                 Special Instructions for AI Agent
               </label>
               <span className="text-[11px] text-muted-foreground">
-                Natural language guidelines (vendor fees, memo priorities, tolerances)
+                Vendor fee overrides in percentages or dollars
               </span>
             </div>
             <Textarea
               value={specialInstructions}
               onChange={(e) => onSpecialInstructionsChange(e.target.value)}
-              placeholder="e.g. Allow up to 2.5% fee on Stripe or accept $150 fee on HubSpot wire transfers. Prioritize matching on invoice reference number in transaction memo."
+              placeholder="e.g. Allow up to 2.5% fee on Stripe or accept $150 fee on HubSpot wire transfers."
               className="min-h-[64px] text-xs leading-relaxed"
             />
             {/* Preset Chips */}
@@ -234,6 +241,8 @@ export function ReconciliationControls({
                   {formatCurrency(auditReport.total_paid_invoices_amount)}
                 </span>
               </div>
+              <span>+ Partial receipts {formatCurrency(auditReport.total_partial_received ?? 0)}</span>
+              <span>− Approved fees {formatCurrency(auditReport.total_approved_fees ?? 0)}</span>
               <div className="text-muted-foreground">vs</div>
               <div className="flex items-center gap-1.5">
                 <span className="text-muted-foreground">Bank Deposits Sum:</span>
@@ -258,14 +267,14 @@ export function ReconciliationControls({
             </div>
 
             {/* Duplicate Match Status & Action */}
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {auditReport.duplicate_count === 0 ? (
                 <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800 text-xs py-1 px-2.5 gap-1">
                   <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
                   <span>0 Duplicate Matches</span>
                 </Badge>
               ) : (
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="destructive" className="text-xs py-1 px-2.5 gap-1 animate-pulse">
                     <AlertTriangle className="h-3.5 w-3.5" />
                     <span>{auditReport.duplicate_count} Duplicate Match Found!</span>

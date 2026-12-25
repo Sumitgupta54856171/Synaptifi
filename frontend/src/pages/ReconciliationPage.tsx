@@ -1,3 +1,4 @@
+import { UnallocatedPayments } from '@/components/reconciliation/UnallocatedPayments'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { toast } from '@/components/ui/sonner'
@@ -49,6 +50,14 @@ export function ReconciliationPage() {
   const [lastReconResult, setLastReconResult] = useState<ReconciliationResponse | null>(null)
 
   // AI Reconciliation Controls & 5-Layer Fee Protocol State
+  const [settings, setSettings] = useState({
+    combination_limit: 5,
+    allow_many_to_one: false,
+    verify_relationships: true,
+    match_by_value: true,
+    complete_partials: true,
+    detect_partials: true,
+  })
   const [specialInstructions, setSpecialInstructions] = useState('')
   const [feeCutMode, setFeeCutMode] = useState<'auto' | 'custom' | '1.0' | '1.5' | '2.0' | '2.5' | '3.0'>('auto')
   const [customFeePct, setCustomFeePct] = useState('2.5')
@@ -90,16 +99,18 @@ export function ReconciliationPage() {
     let expected_fee_pct: number | undefined = undefined
     if (feeCutMode !== 'auto') {
       const val = parseFloat(feeCutMode === 'custom' ? customFeePct : feeCutMode)
-      if (!isNaN(val) && val >= 0) expected_fee_pct = val
+      if (!Number.isFinite(val) || val < 0 || val > 25) return toast.error('Choose a fee percentage from 0 to 25.')
+      expected_fee_pct = val
     }
     const max_fee = parseFloat(maxFeeLimit)
-    const max_fee_amount = !isNaN(max_fee) && max_fee > 0 ? max_fee : undefined
+    if (!Number.isFinite(max_fee) || max_fee < 0) return toast.error('Enter a non-negative fee ceiling.')
 
     runReconMutation.mutate(
       {
         special_instructions: specialInstructions.trim() || undefined,
         expected_fee_pct,
-        max_fee_amount,
+        max_fee_amount: max_fee,
+        ...settings,
       },
       {
         onSuccess: (result) => {
@@ -107,7 +118,7 @@ export function ReconciliationPage() {
           setNotification({
             type: 'success',
             message: 'AI Reconciliation engine completed successfully!',
-            subMessage: `Processed: ${result.total_processed} | Auto-paid: ${result.reconciled_paid_count} | Flagged for review: ${result.flagged_exception_count}`,
+            subMessage: `Processed: ${result.total_processed} | Auto-paid: ${result.reconciled_paid_count} | Partial: ${result.partial_count} | Scheduled: ${result.scheduled_count} | Flagged for review: ${result.flagged_exception_count}`,
           })
           refreshAll()
         },
@@ -261,6 +272,8 @@ export function ReconciliationPage() {
 
       {/* AI Reconciliation Controls & 5-Layer Fee Protocol */}
       <ReconciliationControls
+        settings={settings}
+        onSettingsChange={setSettings}
         showConfigPanel={showConfigPanel}
         specialInstructions={specialInstructions}
         feeCutMode={feeCutMode}
@@ -321,6 +334,8 @@ export function ReconciliationPage() {
 
       {/* High-Level CFO Statistics Grid */}
       <ReconciliationStatsCards stats={stats} loadingStats={loadingStats} />
+
+      <UnallocatedPayments />
 
       {/* Exceptions Review Queue Table */}
       <ExceptionsTable

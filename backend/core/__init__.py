@@ -1,0 +1,1 @@
+"""SynaptiFi core package."""

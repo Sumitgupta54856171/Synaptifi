@@ -1681,3 +1681,11 @@ export async function autoApproveQualifiedPartials(): Promise<AutoApproveQualifi
 
 
 
+
+export async function fetchUnallocated(offset: number): Promise<{total: number, items: BankLedger[]}> {
+  const response = await fetch(`${API_BASE_URL}/api/reconciliation/unallocated?offset=${offset}`, {
+    headers: await getAuthHeaders(),
+  })
+  if (!response.ok) throw new Error('Unable to load unallocated payments')
+  return response.json()
+}

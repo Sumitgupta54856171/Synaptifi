@@ -3,8 +3,8 @@
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
-from main import app
-from database import engine, init_db
+from backend.main import app
+from backend.db.database import engine, init_db
 
 
 @pytest.fixture(autouse=True)
@@ -13,7 +13,7 @@ async def setup_database():
     await init_db()
     async with engine.begin() as conn:
         await conn.execute(text("TRUNCATE TABLE invoices, bank_ledger RESTART IDENTITY CASCADE;"))
-        await conn.execute(text("INSERT INTO users (id, email, full_name, country, auth_provider, role) VALUES (1, 'test@autocfo.com', 'Test User', 'US', 'local', 'cfo_admin') ON CONFLICT (id) DO NOTHING;"))
+        await conn.execute(text("INSERT INTO users (id, email, full_name, country, auth_provider, role, current_plan_id, subscription_status) VALUES (1, 'test@autocfo.com', 'Test User', 'US', 'local', 'cfo_admin', 'trial', 'trialing') ON CONFLICT (id) DO NOTHING;"))
     yield
 
 
@@ -145,7 +145,7 @@ async def test_cross_vendor_combination_forbidden():
         await client.post("/api/ledger/", json={"transaction_date": "2026-09-16", "received_amount": 2292.50, "description": "Google Cloud Pymt B"})
 
         # Scan for multi matches
-        scan_res = await client.post("/api/reconciliation/multi-match/scan")
+        scan_res = await client.post("/api/reconciliation/multi-match/scan", params={"invoice_id": inv_res.json()["id"]})
         assert scan_res.status_code == 200
         data = scan_res.json()
 
@@ -185,7 +185,7 @@ async def test_ambiguous_matches_flagged_for_human_review():
         await client.post("/api/ledger/", json={"transaction_date": "2026-09-14", "received_amount": 700.00, "description": "Datadog Option B1"})
         await client.post("/api/ledger/", json={"transaction_date": "2026-09-16", "received_amount": 300.00, "description": "Datadog Option B2"})
 
-        scan_res = await client.post("/api/reconciliation/multi-match/scan")
+        scan_res = await client.post("/api/reconciliation/multi-match/scan", params={"invoice_id": inv_res.json()["id"]})
         assert scan_res.status_code == 200
         data = scan_res.json()
 
@@ -199,12 +199,8 @@ async def test_ambiguous_matches_flagged_for_human_review():
 
 
 @pytest.mark.asyncio
-async def test_split_payments_require_human_approval_and_never_auto_approved():
-    """Mandatory Policy Test:
-    1. Multi-transaction split payments are NEVER auto-approved by the autonomous agent.
-    2. Split payments are routed to the Split Matching queue with requires_human_review=True and PENDING_HUMAN_APPROVAL.
-    3. The invoice remains in exception_human_review until a human approves via apply_multi_match.
-    """
+async def test_unique_direct_split_is_reconciled_automatically():
+    """A verified same-vendor split no longer requires a manual approval step."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         # Create invoice for $1,200
         inv_res = await client.post(
@@ -228,30 +224,10 @@ async def test_split_payments_require_human_approval_and_never_auto_approved():
         recon_res = await client.post("/api/agent/run-reconciliation")
         assert recon_res.status_code == 200
 
-        # The invoice MUST NOT be marked as paid automatically!
+        assert recon_res.json()["reconciled_paid_count"] == 1
+        assert recon_res.json()["unallocated_count"] == 0
         inv_after_agent = (await client.get(f"/api/invoices/{invoice_id}")).json()
-        assert inv_after_agent["status"] == "exception_human_review"
-
-        # 2. Check multi-match scan
+        assert inv_after_agent["status"] == "paid"
         scan_res = await client.post("/api/reconciliation/multi-match/scan")
         assert scan_res.status_code == 200
-        data = scan_res.json()
-        assert data["matches_found"] == 1
-        candidate = data["candidates"][0]
-
-        # Verify candidate requires human approval
-        assert candidate["requires_human_review"] is True
-        assert candidate["status"] == "PENDING_HUMAN_APPROVAL"
-        assert "[Human Approval Required]" in candidate["reasoning"]
-
-        # 3. Only when human explicitly calls apply does it reconcile to PAID
-        ledger_ids = [t["id"] for t in candidate["transactions"]]
-        apply_res = await client.post(
-            "/api/reconciliation/multi-match/apply",
-            json={"invoice_id": invoice_id, "ledger_ids": ledger_ids, "notes": "Approved by CFO"},
-        )
-        assert apply_res.status_code == 200
-
-        # Verified paid after human approval
-        inv_final = (await client.get(f"/api/invoices/{invoice_id}")).json()
-        assert inv_final["status"] == "paid"
+        assert scan_res.json()["matches_found"] == 0

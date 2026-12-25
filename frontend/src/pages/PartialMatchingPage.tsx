@@ -220,9 +220,9 @@ export function PartialMatchingPage() {
       {/* Partial Shortfall Limit & Auto-Approve Policy Card */}
       <Card className="border-border/80 bg-card/60 backdrop-blur-xs shadow-xs">
         <CardContent className="p-4 sm:p-5">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
             <div className="space-y-1">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <SlidersHorizontal className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                 <h3 className="font-semibold text-sm text-foreground">
                   Partial Shortfall Limit &amp; Auto-Approve Policy

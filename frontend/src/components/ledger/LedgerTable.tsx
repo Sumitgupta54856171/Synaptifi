@@ -200,7 +200,13 @@ export function LedgerTable({
                       )}
                     </TableCell>
                     <TableCell className="text-xs font-mono">
-                      {entry.matched_invoice_id ? (
+                      {entry.allocations?.length ? (
+                        <div className="space-y-1">
+                          {entry.allocations.map(part => (
+                            <div key={part.invoice_id}>INV-{String(part.invoice_id).padStart(4, '0')} · ${part.amount.toFixed(2)}</div>
+                          ))}
+                        </div>
+                      ) : entry.matched_invoice_id ? (
                         <span className="font-medium text-primary">
                           INV-{String(entry.matched_invoice_id).padStart(4, '0')}
                         </span>

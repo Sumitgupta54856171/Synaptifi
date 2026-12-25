@@ -25,7 +25,7 @@ export default function DocsPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50/70 dark:bg-zinc-950 font-sans antialiased text-foreground flex flex-col selection:bg-indigo-500 selection:text-white">
+    <div className="workspace min-h-screen font-sans antialiased text-foreground flex flex-col selection:bg-indigo-500 selection:text-white">
       {/* Standalone Public Docs Top Navbar */}
       <DocsNavbar onSelectSection={handleSelectSection} />
 

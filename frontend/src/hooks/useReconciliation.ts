@@ -67,9 +67,11 @@ export function useRunReconciliationMutation() {
   return useMutation<ReconciliationResponse, Error, RunReconciliationOptions | undefined>({
     mutationFn: (opts) => runReconciliation(opts),
     onSuccess: (result) => {
-      queryClient.invalidateQueries({ queryKey: RECONCILIATION_QUERY_KEYS.all })
+      for (const key of ['reconciliation', 'ledger', 'invoices', 'dashboard', 'partialMatching', 'splitReconciliation']) {
+        queryClient.invalidateQueries({ queryKey: [key] })
+      }
       toast.success('AI Reconciliation Engine Completed', {
-        description: `Auto-paid: ${result.reconciled_paid_count} | Flagged for review: ${result.flagged_exception_count} | Processed: ${result.total_processed}`,
+        description: `Auto-paid: ${result.reconciled_paid_count} | Partial: ${result.partial_count} | Flagged for review: ${result.flagged_exception_count} | Processed: ${result.total_processed}`,
       })
     },
     onError: (err) => {

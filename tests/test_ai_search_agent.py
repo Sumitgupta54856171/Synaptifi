@@ -4,10 +4,10 @@ from datetime import date
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
-from main import app
-from database import engine, init_db, AsyncSessionLocal
-from models import Invoice, BankLedger, InvoiceStatus
-from ai_search_agent import (
+from backend.main import app
+from backend.db.database import engine, init_db, AsyncSessionLocal
+from backend.db.models import Invoice, BankLedger, InvoiceStatus
+from backend.ai.ai_search_agent import (
     detect_language,
     extract_dates_from_text,
     extract_amount_from_text,

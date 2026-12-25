@@ -1,6 +1,6 @@
 import asyncio
 import pytest
-from duplicate_checker import (
+from backend.reconciliation.duplicate_checker import (
     audit_candidate_pair_with_ai,
     check_duplicates_within_invoices,
     are_invoice_numbers_matching,

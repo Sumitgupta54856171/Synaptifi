@@ -24,7 +24,7 @@ export function ReconciliationOutcomeCard({
     <Card className="border-border bg-card text-card-foreground shadow-xs">
       <CardHeader className="pb-3">
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Bot className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
             <CardTitle className="text-xs font-bold uppercase tracking-wider text-foreground">
               Latest AI Reconciliation Outcome Details
@@ -47,15 +47,15 @@ export function ReconciliationOutcomeCard({
               key={item.invoice_id}
               className="flex flex-col sm:flex-row sm:items-center justify-between text-xs p-2.5 rounded-lg bg-muted/40 border border-border/80 gap-2"
             >
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="font-mono font-semibold text-foreground">
                   {item.invoice_number || `INV-${String(item.invoice_id).padStart(4, '0')}`}
                 </span>
                 <span className="font-medium text-foreground">{item.vendor_name}</span>
                 <span className="text-foreground font-semibold">{formatCurrency(item.amount)}</span>
               </div>
-              <div className="flex items-center gap-2 justify-between sm:justify-end">
-                <span className="text-[11px] text-muted-foreground truncate max-w-xs">
+              <div className="flex flex-wrap items-center gap-2 justify-between sm:justify-end">
+                <span className="text-[11px] text-muted-foreground break-all max-w-xs">
                   {item.notes}
                 </span>
                 <Badge
@@ -65,7 +65,7 @@ export function ReconciliationOutcomeCard({
                       : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
                   }
                 >
-                  {item.status === 'paid' ? 'Auto-Paid' : 'Flagged Exception'}
+                  {item.status === 'paid' ? 'Auto-Paid' : item.status === 'partial_payment' ? 'Partial' : 'Flagged Exception'}
                 </Badge>
               </div>
             </div>

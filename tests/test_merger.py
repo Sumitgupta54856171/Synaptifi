@@ -4,9 +4,9 @@ import io
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
-from main import app
-from database import engine, init_db
-from merger import (
+from backend.main import app
+from backend.db.database import engine, init_db
+from backend.documents.merger import (
     parse_invoice_csv,
     parse_bank_ledger_csv,
     consolidate_files,

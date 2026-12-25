@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
-from billing_service import (
+from backend.services.billing_service import (
     PLANS,
     RAZORPAY_WEBHOOK_SECRET,
     check_usage_limit,
@@ -19,8 +19,8 @@ from billing_service import (
     require_feature,
     verify_webhook_signature,
 )
-from database import Base
-from models import UsageTracker, User
+from backend.db.database import Base
+from backend.db.models import UsageTracker, User
 
 
 @pytest.fixture
@@ -326,7 +326,7 @@ async def test_subscription_history_tracking(test_db: AsyncSession):
     test_db.add(cycle_2)
     await test_db.commit()
 
-    from main import get_subscription_history
+    from backend.main import get_subscription_history
     claims = {"id": 77, "user_id": 77, "email": "history_user@synaptifi.com"}
 
     history_resp = await get_subscription_history(db=test_db, current_user=claims)

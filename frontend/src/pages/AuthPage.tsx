@@ -2,7 +2,7 @@ import { useState, useEffect, type FormEvent } from 'react'
 import { AlertCircle, CheckCircle2 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { API_BASE_URL } from '../services/api'
-import { cn } from '../lib/utils'
+import './auth.css'
 import {
   AuthHeader,
   AuthModeTabs,
@@ -192,20 +192,14 @@ export function AuthPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50/70 dark:bg-zinc-950 font-sans antialiased text-foreground flex items-center justify-center p-4 selection:bg-indigo-500 selection:text-white relative overflow-hidden">
-      {/* Subtle brand ambient lighting */}
-      <div className="absolute inset-0 overflow-hidden pointer-events-none">
-        <div className="absolute -top-40 -left-40 w-96 h-96 bg-indigo-500/10 dark:bg-indigo-500/15 rounded-full blur-3xl" />
-        <div className="absolute -bottom-40 -right-40 w-96 h-96 bg-purple-500/10 dark:bg-purple-500/15 rounded-full blur-3xl" />
-      </div>
-
-      <div className={cn('relative w-full z-10 transition-all duration-300', mode === 'register' ? 'max-w-xl' : 'max-w-md')}>
-        {/* Brand Header */}
-        <AuthHeader />
-
-        {/* Card Container */}
-        <div className="bg-card text-card-foreground border border-border shadow-xl rounded-2xl p-6 md:p-8 space-y-5">
-          {/* Mode Switch Tabs (3 Modes: Sign In, Create Account, Org Member) */}
+    <main className="access">
+      <AuthHeader />
+      <section className="access-panel">
+        <div className="access-heading">
+          <h1>{mode === 'login' ? 'Welcome back' : mode === 'register' ? 'Create your account' : 'Member sign in'}</h1>
+          <p>{mode === 'login' ? 'Sign in to your finance workspace.' : mode === 'register' ? 'Set up your SynaptiFi workspace.' : 'Use your organization ID and work email.'}</p>
+        </div>
+        <div className="space-y-5" aria-live="polite">
           <AuthModeTabs
             mode={mode}
             onSelectMode={(m) => {
@@ -285,7 +279,7 @@ export function AuthPage() {
             />
           )}
         </div>
-      </div>
-    </div>
+      </section>
+    </main>
   )
 }

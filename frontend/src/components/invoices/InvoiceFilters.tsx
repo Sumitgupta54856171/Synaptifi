@@ -55,7 +55,7 @@ export function InvoiceFilters({
         </div>
       </div>
 
-      <div className="flex items-center gap-2 justify-between sm:justify-end">
+      <div className="flex flex-wrap items-center gap-2 justify-between sm:justify-end">
         <Badge variant="outline" className="text-[11px] font-mono">
           Showing {filteredCount} of {totalCount}
         </Badge>

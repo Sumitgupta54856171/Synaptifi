@@ -50,6 +50,7 @@ export interface EmailConfigStatus {
 }
 
 export interface BankLedger {
+  allocations?: { invoice_id: number; amount: number }[]
   id: number
   reference_id?: string | null
   user_id?: number | null
@@ -93,7 +94,16 @@ export interface ReconciliationDetail {
   matched_ledger_id?: number | null
 }
 
-export interface RunReconciliationOptions {
+export interface MatchingSettings {
+  combination_limit: number
+  allow_many_to_one: boolean
+  verify_relationships: boolean
+  match_by_value: boolean
+  complete_partials: boolean
+  detect_partials: boolean
+}
+
+export interface RunReconciliationOptions extends Partial<MatchingSettings> {
   special_instructions?: string
   expected_fee_pct?: number
   max_fee_amount?: number
@@ -124,6 +134,8 @@ export interface ReconciliationAuditReport {
   total_transactions_amount: number
   total_paid_invoices_amount: number
   total_matched_transactions_amount: number
+  total_partial_received?: number
+  total_approved_fees?: number
   paid_vs_matched_difference: number
   duplicate_matches: DuplicateMatchDetail[]
   recommendations: string[]
@@ -142,6 +154,9 @@ export interface ReconciliationResponse {
   total_processed: number
   reconciled_paid_count: number
   flagged_exception_count: number
+  partial_count: number
+  scheduled_count: number
+  unallocated_count: number
   details: ReconciliationDetail[]
 }
 

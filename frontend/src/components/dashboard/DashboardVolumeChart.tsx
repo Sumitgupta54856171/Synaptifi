@@ -47,11 +47,11 @@ export const DashboardVolumeChart: React.FC<DashboardVolumeChartProps> = ({ data
   return (
     <Card className="lg:col-span-2 shadow-xs border-border/80 bg-card text-card-foreground">
       <CardHeader className="pb-2">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+        <div className="flex flex-col sm:flex-row flex-wrap sm:items-center sm:justify-between gap-1">
           <div>
             <CardTitle className="text-sm font-bold flex items-center gap-2">
               <Activity className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-              Financial Volume & Reconciliation Trajectory
+              Invoice reconciliation
             </CardTitle>
             <CardDescription className="text-xs">
               Monthly invoiced liabilities vs reconciled bank payments

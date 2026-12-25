@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { NavLink, useLocation } from 'react-router-dom'
 import {
-  FileSpreadsheet,
   LayoutDashboard,
   FileText,
   Landmark,
@@ -275,7 +274,7 @@ export function SidebarNav({
       {/* ========================================================================= */}
       <aside
         className={cn(
-          'hidden md:flex flex-col fixed inset-y-0 left-0 z-40 bg-card border-r border-border transition-all duration-300 ease-in-out shadow-xs select-none',
+          'rail hidden lg:flex flex-col fixed inset-y-0 left-0 z-40 bg-card border-r border-border transition-all duration-300 ease-in-out shadow-xs select-none',
           collapsed ? 'w-[72px]' : 'w-64'
         )}
       >
@@ -289,9 +288,7 @@ export function SidebarNav({
             )}
             title="SynaptiFi Command Center"
           >
-            <div className="h-9 w-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-md shadow-indigo-500/20">
-              <FileSpreadsheet className="h-5 w-5" />
-            </div>
+            <img src="/mark.svg" alt="" className="size-9 shrink-0 shadow-md rounded-xl" />
             {!collapsed && (
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
@@ -303,7 +300,7 @@ export function SidebarNav({
                   </Badge>
                 </div>
                 <p className="text-[10.5px] text-muted-foreground truncate">
-                  Autonomous Finance Operations
+                  Finance workspace
                 </p>
               </div>
             )}
@@ -525,7 +522,7 @@ export function SidebarNav({
       {/* ========================================================================= */}
       <nav
         aria-label="Mobile Navigation"
-        className="md:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 right-3 z-50 bg-card/95 backdrop-blur-xl border border-border shadow-2xl rounded-2xl p-1.5 ring-1 ring-border/50 flex items-center justify-between touch-manipulation"
+        className="dock lg:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 right-3 z-50 bg-card/95 backdrop-blur-xl border border-border shadow-2xl rounded-2xl p-1.5 ring-1 ring-border/50 flex items-center justify-between touch-manipulation"
       >
         {mobilePrimaryNav.map((item) => {
           const Icon = item.icon
@@ -596,16 +593,14 @@ export function SidebarNav({
           <DialogHeader className="border-b pb-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <div className="h-8 w-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-xs">
-                  <FileSpreadsheet className="h-4 w-4" />
-                </div>
+                <img src="/mark.svg" alt="" className="size-8" />
                 <div>
                   <div className="flex items-center gap-1.5">
                     <DialogTitle className="text-base font-bold">SynaptiFi</DialogTitle>
                     <Badge variant="outline" className="text-[9px] px-1 py-0 uppercase font-semibold">CFO</Badge>
                   </div>
                   <DialogDescription className="text-xs text-muted-foreground">
-                    Autonomous Finance Operations
+                    Finance workspace
                   </DialogDescription>
                 </div>
               </div>

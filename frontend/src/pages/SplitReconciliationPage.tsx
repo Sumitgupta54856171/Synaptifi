@@ -258,9 +258,9 @@ export function SplitReconciliationPage() {
       {/* Split Limit & Auto-Accept Configuration Card */}
       <Card className="border-indigo-100 dark:border-indigo-900/40 bg-gradient-to-r from-indigo-50/40 via-background to-blue-50/30 dark:from-indigo-950/20 dark:via-background dark:to-blue-950/20 shadow-xs">
         <CardContent className="p-4 sm:p-5">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
             <div className="space-y-1">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <SlidersHorizontal className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
                 <h3 className="font-semibold text-sm text-foreground">
                   Split Shortfall Limit &amp; Auto-Accept Policy

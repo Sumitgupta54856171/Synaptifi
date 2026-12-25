@@ -14,10 +14,10 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
-from database import Base
-from models import BankLedger, Company, Invoice, InvoiceStatus, Organization, User
-from rbac_service import seed_system_roles_and_permissions
-from cash_flow_service import get_cash_flow_analytics
+from backend.db.database import Base
+from backend.db.models import BankLedger, Company, Invoice, InvoiceStatus, Organization, User
+from backend.services.rbac_service import seed_system_roles_and_permissions
+from backend.services.cash_flow_service import get_cash_flow_analytics
 
 
 @pytest.fixture
@@ -325,9 +325,9 @@ async def test_anomaly_detection_vendor_concentration_and_overdue(test_db: Async
 async def test_cash_flow_endpoint_integration(test_db: AsyncSession):
     """6. Verify GET /api/cash-flow/analytics HTTP endpoint with auth and company resolution."""
     from httpx import ASGITransport, AsyncClient
-    from main import app
-    from database import get_db
-    from auth import get_current_user
+    from backend.main import app
+    from backend.db.database import get_db
+    from backend.core.auth import get_current_user
 
     user = User(id=106, email="api_user@cfocorp.com", full_name="API User", current_plan_id="business")
     org = Organization(id=206, name="API Org", slug="api-org", owner_user_id=106)

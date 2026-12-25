@@ -15,7 +15,7 @@
    - [3.1 Invoices Dashboard & Document Ingestion](#31-invoices-dashboard--document-ingestion)
    - [3.2 Payment Terms & Due Date Governance](#32-payment-terms--due-date-governance)
    - [3.3 Bank Ledger & Transaction Import](#33-bank-ledger--transaction-import)
-   - [3.4 Autonomous AI Reconciliation (1:1 & 5-Layer Fee Protocol)](#34-autonomous-ai-reconciliation-11--5-layer-fee-protocol)
+   - [3.4 Autonomous AI Reconciliation](#34-autonomous-ai-reconciliation)
    - [3.5 Multi-Transaction Split Reconciliation Workbench](#35-multi-transaction-split-reconciliation-workbench)
    - [3.6 Partial Payment Matching Workbench](#36-partial-payment-matching-workbench)
    - [3.7 Human-in-the-Loop Exception Review Escrow](#37-human-in-the-loop-exception-review-escrow)
@@ -71,7 +71,7 @@ A comprehensive audit of the active codebase reveals an enterprise-grade, asynch
                                             ▼
 ┌────────────────────────────────────────────────────────────────────────────────────────┐
 │                              FASTAPI ASYNC APPLICATION CORE                            │
-│  - 15 Domain Controllers in `controllers/` mounted via `main.py`                       │
+│  - 15 Domain Controllers in `backend/api/controllers/` mounted via `backend/main.py`                       │
 │  - SlowAPI Dynamic Rate Limiting & Global Exception Handlers                           │
 │  - Multi-Tenant RBAC & Active Company Context Resolver (`rbac_service.py`)             │
 │  - Autonomous LangGraph Multi-Agent Reconciliation Engine (`agent.py`)                 │
@@ -108,26 +108,26 @@ A comprehensive audit of the active codebase reveals an enterprise-grade, asynch
 - **State Management:** Fully refactored into domain-driven sub-components. Client mutations use TanStack Query hooks for optimistic cache updates, backed by centralized Redux slices for global UI toggles and filter states.
 
 #### B. Backend Architecture Audit
-- **Application Entrypoint:** [`main.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/main.py) configures CORS, initializes the asynchronous database pool, seeds system RBAC roles on startup, configures SlowAPI rate limiters, and mounts 15 domain routers from [`controllers/`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers):
-  1. [`system_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/system_controller.py): System health and database connectivity ping.
-  2. [`auth_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/auth_controller.py): User registration, JWT bearer issuance, OAuth exchange, profile settings.
-  3. [`billing_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/billing_controller.py): Razorpay and Stripe subscription checkout sessions, portal links, usage quotas, invoice download.
-  4. [`invoices_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/invoices_controller.py): Invoice CRUD, document uploads (single/bulk), tax breakdown management, payment terms scheduling.
-  5. [`ledger_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/ledger_controller.py): Bank ledger line items, statement document upload (CSV, PDF, image), transaction summary.
-  6. [`reconciliation_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/reconciliation_controller.py): Triggering autonomous LangGraph agent, split match scans, partial match approvals, remainder notices.
-  7. [`exceptions_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/exceptions_controller.py): Human-in-the-loop exception escrow, dispute resolution, automated plain-text email dispatch.
-  8. [`analytics_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/analytics_controller.py): Historical match statistics, audit logs, vendor performance metrics.
-  9. [`duplicate_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/duplicate_controller.py): Duplicate transaction detection scans, duplicate cluster resolution, false-positive dismissals.
-  10. [`merge_search_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/merge_search_controller.py): Multi-invoice PDF concatenation and conversational AI Search Agent query processing.
-  11. [`alerts_reminders_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/alerts_reminders_controller.py): Automated due date alerts, overdue reminders, SLA escalation timers.
-  12. [`support_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/support_controller.py): Helpdesk support tickets, AI triage with strict domain guardrails, SLA tracking.
-  13. [`organization_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/organization_controller.py): Multi-company management, team invitations, seat allocation, custom roles, API keys, webhooks.
-  14. [`cash_flow_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/cash_flow_controller.py): Cash position, 13-week forecast, stress scenarios, liquidity risk checks.
-  15. [`fraud_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/fraud_controller.py): Vendor impersonation detection, lookalike domain analysis, bank detail verification.
+- **Application Entrypoint:** [`main.py`](backend/main.py) configures CORS, initializes the asynchronous database pool, seeds system RBAC roles on startup, configures SlowAPI rate limiters, and mounts 15 domain routers from [`backend/api/controllers/`](backend/api/controllers):
+  1. [`system_controller.py`](backend/api/controllers/system_controller.py): System health and database connectivity ping.
+  2. [`auth_controller.py`](backend/api/controllers/auth_controller.py): User registration, JWT bearer issuance, OAuth exchange, profile settings.
+  3. [`billing_controller.py`](backend/api/controllers/billing_controller.py): Razorpay and Stripe subscription checkout sessions, portal links, usage quotas, invoice download.
+  4. [`invoices_controller.py`](backend/api/controllers/invoices_controller.py): Invoice CRUD, document uploads (single/bulk), tax breakdown management, payment terms scheduling.
+  5. [`ledger_controller.py`](backend/api/controllers/ledger_controller.py): Bank ledger line items, statement document upload (CSV, PDF, image), transaction summary.
+  6. [`reconciliation_controller.py`](backend/api/controllers/reconciliation_controller.py): Triggering autonomous LangGraph agent, split match scans, partial match approvals, remainder notices.
+  7. [`exceptions_controller.py`](backend/api/controllers/exceptions_controller.py): Human-in-the-loop exception escrow, dispute resolution, automated plain-text email dispatch.
+  8. [`analytics_controller.py`](backend/api/controllers/analytics_controller.py): Historical match statistics, audit logs, vendor performance metrics.
+  9. [`duplicate_controller.py`](backend/api/controllers/duplicate_controller.py): Duplicate transaction detection scans, duplicate cluster resolution, false-positive dismissals.
+  10. [`merge_search_controller.py`](backend/api/controllers/merge_search_controller.py): Multi-invoice PDF concatenation and conversational AI Search Agent query processing.
+  11. [`alerts_reminders_controller.py`](backend/api/controllers/alerts_reminders_controller.py): Automated due date alerts, overdue reminders, SLA escalation timers.
+  12. [`support_controller.py`](backend/api/controllers/support_controller.py): Helpdesk support tickets, AI triage with strict domain guardrails, SLA tracking.
+  13. [`organization_controller.py`](backend/api/controllers/organization_controller.py): Multi-company management, team invitations, seat allocation, custom roles, API keys, webhooks.
+  14. [`cash_flow_controller.py`](backend/api/controllers/cash_flow_controller.py): Cash position, 13-week forecast, stress scenarios, liquidity risk checks.
+  15. [`fraud_controller.py`](backend/api/controllers/fraud_controller.py): Vendor impersonation detection, lookalike domain analysis, bank detail verification.
 
 #### C. Database Architecture Audit
-- **ORM & Driver:** SQLAlchemy 2.0 with `asyncpg` / `aiosqlite` via [`database.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/database.py).
-- **Entities:** 22 relational models defined in [`models.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/models.py).
+- **ORM & Driver:** SQLAlchemy 2.0 with `asyncpg` / `aiosqlite` via [`database.py`](backend/db/database.py).
+- **Entities:** 22 relational models defined in [`models.py`](backend/db/models.py).
 - **Core Models:** `Invoice`, `InvoiceTax`, `BankLedger`, `Transaction`, `User`, `Reminder`, `UsageTracker`, `SupportTicket`, `Organization`, `Company`, `OrganizationMember`, `Permission`, `Role`, `RolePermission`, `CompanyMembership`, `Invitation`, `AuditLog`, `ApiKey`, `WebhookEndpoint`, `StripeProcessedEvent`, `Vendor`, `FraudDetectionRecord`.
 - **Integrity Gates:** Foreign key constraints with `ondelete="SET NULL"` or `"CASCADE"`, unique index barriers preventing duplicate transaction allocation (`matched_ledger_id`), and append-only audit logging.
 
@@ -218,8 +218,8 @@ Eliminates manual invoice data entry by transforming unstructured PDF, CSV, and 
 #### What happens in the backend?
 1. The file is uploaded to `POST /api/invoices/upload` or `POST /api/upload/bulk-invoices`.
 2. The file is saved to `./temp` with a unique UUID prefix.
-3. [`hybrid_extractor.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/hybrid_extractor.py) attempts native PDF text extraction via PyPDF2/pdfplumber. If the document is scanned or an image, it routes the payload to Gemini Vision OCR or Fireworks MiniMax.
-4. Extracted fields are validated against Pydantic schemas in [`schemas.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/schemas.py).
+3. [`hybrid_extractor.py`](backend/documents/hybrid_extractor.py) attempts native PDF text extraction via PyPDF2/pdfplumber. If the document is scanned or an image, it routes the payload to Gemini Vision OCR or Fireworks MiniMax.
+4. Extracted fields are validated against Pydantic schemas in [`schemas.py`](backend/api/schemas.py).
 5. A new `Invoice` record is created with `status="pending"`. If tax lines are detected, an associated `InvoiceTax` record is created, setting `tax_applied=True`.
 6. Monthly user quota is atomically incremented in `UsageTracker`.
 
@@ -238,7 +238,7 @@ An operator uploads `Acme_Cloud_INV1092.pdf` for $1,250.00 due on October 15, 20
 
 #### Related features
 - [3.2 Payment Terms & Due Date Governance](#32-payment-terms--due-date-governance)
-- [3.4 Autonomous AI Reconciliation](#34-autonomous-ai-reconciliation-11--5-layer-fee-protocol)
+- [3.4 Autonomous AI Reconciliation](#34-autonomous-ai-reconciliation)
 
 ---
 
@@ -304,7 +304,7 @@ Provides the financial counter-ledger against which incoming vendor invoices are
 6. View uploaded lines in the ledger table with `is_matched` badges.
 
 #### What happens in the backend?
-1. Upload handled by `POST /api/ledger/upload` in [`controllers/ledger_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/ledger_controller.py).
+1. Upload handled by `POST /api/ledger/upload` in [`backend/api/controllers/ledger_controller.py`](backend/api/controllers/ledger_controller.py).
 2. Saved to `./temp` with UUID isolation.
 3. Parsed using Pandas or Gemini Vision (`bank_extractor.py`).
 4. Iterates over rows and creates `BankLedger` records with `is_matched=False`, `company_id=active_company_id`.
@@ -320,62 +320,14 @@ A wire transfer arrives: Date: `2026-09-18`, Description: `WIRE IN: ACME CORP IN
 - Re-uploading the same statement file without checking for existing date ranges, causing duplicate ledger entries. (Resolved via Anti-Duplicate Auditor).
 
 #### Related features
-- [3.4 Autonomous AI Reconciliation](#34-autonomous-ai-reconciliation-11--5-layer-fee-protocol)
+- [3.4 Autonomous AI Reconciliation](#34-autonomous-ai-reconciliation)
 - [3.8 Anti-Duplicate Auditor](#38-anti-duplicate-detection--ledger-conflict-auditor)
 
 ---
 
-### 3.4 Autonomous AI Reconciliation (1:1 & 5-Layer Fee Protocol)
+### 3.4 Autonomous AI Reconciliation
 
-#### What is it?
-An autonomous LangGraph multi-agent engine that automatically reconciles open invoices against bank ledger deposits using exact matching, fuzzy vendor recognition, and a mathematically rigorous 5-layer shortfall protocol.
-
-#### Why does it exist?
-Eliminates hundreds of hours of manual matching while safely absorbing acceptable payment gateway fees, wire charges, and minor variances without halting operations.
-
-#### When should I use it?
-- Daily after importing bank statement transactions.
-- During month-end close to execute high-volume autonomous settlement.
-
-#### How to use it
-1. Navigate to **Reconciliation** (`/reconciliation`).
-2. Click **Run AI Reconcile**.
-3. (Optional) Configure special instructions or fee tolerance parameters (e.g., Allow wire fee up to $50).
-4. Monitor the live execution logs as the agent iterates through candidate pairs.
-5. View the final execution report showing processed, paid, and exception counts.
-
-#### What happens in the backend?
-1. Request received at `POST /api/agent/run-reconciliation`.
-2. Validates plan entitlement (`ai_reconciliation` feature gate).
-3. The LangGraph state machine ([`agent.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/agent.py)) executes:
-   - **Candidate Fetching:** Queries pending invoices and unmatched bank ledger rows for the active company.
-   - **Tax Adjustment:** Evaluates `reconciliation_amount` (using `InvoiceTax.subtotal` if `tax_applied` is true).
-   - **1:1 Matching:** Checks for exact reference ID match, vendor token match, and amount equivalence.
-   - **5-Layer Fee Evaluation:** If payment is less than invoice amount, evaluates shortfall via [`shortfall_evaluator.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/shortfall_evaluator.py):
-     - Layer 1: Shortfall $\le 5.0\%$.
-     - Layer 2: Shortfall $\le \$100.00$ absolute cap.
-     - Layer 3: Matches known gateway fee patterns (Stripe, PayPal, Wire).
-     - Layer 4: Automatic fee absorption and journal write-off.
-     - Layer 5: Escalation to Human Escrow if thresholds exceeded.
-4. Updates matched `Invoice.status = "paid"`, `Invoice.matched_ledger_id = ledger.id`.
-5. Updates `BankLedger.is_matched = True`, `BankLedger.matched_invoice_id = invoice.id`.
-6. Consumes exactly 1 reconciliation allowance unit.
-
-#### Possible statuses
-- `paid`: Fully matched and settled.
-- `exception_human_review`: Discrepancy or fee limit exceeded; staged for human review.
-
-#### Example
-Invoice #1042 for $5,000.00 has an incoming bank deposit of $4,965.00 ($35 shortfall, 0.7%). Shortfall is below 5% and under $100 ceiling. Agent absorbs $35 fee as wire charge, marks invoice as `paid`, and locks the transaction.
-
-#### Common mistakes
-- Assuming batch size equals monthly plan quota. (See [Section 6](#6-reconciliation-engine--quota-architecture)).
-
-#### Related features
-- [3.5 Multi-Transaction Split Reconciliation](#35-multi-transaction-split-reconciliation-workbench)
-- [3.7 Human-in-the-Loop Exception Review](#37-human-in-the-loop-exception-review-escrow)
-
----
+The [reconciliation guide](backend/reconciliation/README.md) describes the LangGraph stages, API settings, database tables, external verification and cache expiry. Use the main frontend to configure each run and inspect partial payments, exceptions and unallocated bank deposits.
 
 ### 3.5 Multi-Transaction Split Reconciliation Workbench
 
@@ -400,8 +352,8 @@ Enterprise clients and large customers frequently pay invoices in split mileston
 5. Click **Approve & Apply Split Match**.
 
 #### What happens in the backend?
-1. Evaluated via `POST /api/reconciliation/multi-match/scan` and applied via `POST /api/reconciliation/multi-match/apply` in [`controllers/reconciliation_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/reconciliation_controller.py).
-2. Combinatorial solver in [`multi_reconciler.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/multi_reconciler.py) evaluates candidate combinations of $k \in [2, 5]$ unmatched deposits.
+1. Evaluated via `POST /api/reconciliation/multi-match/scan` and applied via `POST /api/reconciliation/multi-match/apply` in [`backend/api/controllers/reconciliation_controller.py`](backend/api/controllers/reconciliation_controller.py).
+2. Combinatorial solver in [`multi_reconciler.py`](backend/reconciliation/multi_reconciler.py) evaluates candidate combinations of $k \in [2, 5]$ unmatched deposits.
 3. Enforces strict safety rules: **Cross-vendor aggregation is strictly prohibited**. Transactions must share vendor tokens or reference keys.
 4. On approval, atomically executes:
    - `Invoice.status = "paid"`.
@@ -449,8 +401,8 @@ Invoices should not be forced into a binary paid/unpaid state. Partial matching 
 7. The paid amount is credited, the remaining balance is updated, and an automated reminder is scheduled.
 
 #### What happens in the backend?
-1. Request processed by `POST /api/partial-matching/accept` in [`controllers/reconciliation_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/reconciliation_controller.py).
-2. Executes logic in [`partial_reconciler.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/partial_reconciler.py):
+1. Request processed by `POST /api/partial-matching/accept` in [`backend/api/controllers/reconciliation_controller.py`](backend/api/controllers/reconciliation_controller.py).
+2. Executes logic in [`partial_reconciler.py`](backend/reconciliation/partial_reconciler.py):
    - Validates that the transaction is not already allocated to another invoice.
    - Marks the `BankLedger` transaction as `is_matched = True`, `matched_invoice_id = invoice.id`.
    - Calculates `new_total_paid` and `new_remaining = invoice.amount - new_total_paid`.
@@ -498,7 +450,7 @@ Provides a failsafe security gate ensuring that autonomous AI agents never settl
 5. (Optional) Click **Generate Vendor Email** to create a zero-markdown plain-text inquiry.
 
 #### What happens in the backend?
-1. Handled by endpoints in [`controllers/exceptions_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/exceptions_controller.py):
+1. Handled by endpoints in [`backend/api/controllers/exceptions_controller.py`](backend/api/controllers/exceptions_controller.py):
    - `POST /api/exceptions/{id}/resolve`
    - `POST /api/exceptions/{id}/accept-partial-match`
    - `POST /api/exceptions/{id}/generate-email`
@@ -518,7 +470,7 @@ An invoice for $10,000 has a bank deposit of $9,200 (shortfall $800, exceeding t
 - Attempting to approve an invoice when the associated bank transaction has already been linked to another invoice. The system will throw a 409 Conflict error.
 
 #### Related features
-- [3.4 Autonomous AI Reconciliation](#34-autonomous-ai-reconciliation-11--5-layer-fee-protocol)
+- [3.4 Autonomous AI Reconciliation](#34-autonomous-ai-reconciliation)
 - [3.8 Anti-Duplicate Auditor](#38-anti-duplicate-detection--ledger-conflict-auditor)
 
 ---
@@ -544,7 +496,7 @@ Double-paying a vendor or assigning one bank deposit to multiple invoices create
 
 #### What happens in the backend?
 1. Handled by `GET /api/reconciliation/audit-duplicate-matches` and `POST /api/reconciliation/resolve-duplicate-matches`.
-2. [`reconciliation_auditor.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/reconciliation_auditor.py) executes SQL group-by queries over `bank_ledger.matched_invoice_id` and `invoices.matched_ledger_id`.
+2. [`reconciliation_auditor.py`](backend/reconciliation/reconciliation_auditor.py) executes SQL group-by queries over `bank_ledger.matched_invoice_id` and `invoices.matched_ledger_id`.
 3. Finds any bank transaction linked to more than one invoice.
 4. Auto-resolution retains the oldest valid match, sets `is_matched = False` on duplicates, reverts conflicting invoices to `exception_human_review`, and writes an audit event.
 
@@ -583,8 +535,8 @@ Enables CFOs and executives to get instantaneous answers to operational question
 3. View the structured response containing bold financial figures, status badges, direct records, and contextual related records.
 
 #### What happens in the backend?
-1. Query sent to `POST /api/search/ai` in [`merge_search_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/merge_search_controller.py).
-2. Handled by [`ai_search_agent.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/ai_search_agent.py):
+1. Query sent to `POST /api/search/ai` in [`merge_search_controller.py`](backend/api/controllers/merge_search_controller.py).
+2. Handled by [`ai_search_agent.py`](backend/ai/ai_search_agent.py):
    - Detects language (English vs. Hinglish).
    - Extracts vendor tokens, invoice numbers, transaction IDs, amounts, and dates.
    - Executes exact database relationship lookups (**Direct Records**).
@@ -628,8 +580,8 @@ Provides forward-looking visibility into enterprise liquidity, preventing cash s
 5. Inspect the **Liquidity Risk Engine** cards for buffer deficit warnings or vendor concentration risks.
 
 #### What happens in the backend?
-1. Queries handled by `GET /api/cash-flow/analytics` in [`controllers/cash_flow_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/cash_flow_controller.py).
-2. Executed by [`cash_flow_service.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/cash_flow_service.py):
+1. Queries handled by `GET /api/cash-flow/analytics` in [`backend/api/controllers/cash_flow_controller.py`](backend/api/controllers/cash_flow_controller.py).
+2. Executed by [`cash_flow_service.py`](backend/services/cash_flow_service.py):
    - Strict separation of Current Position, Actual Inflows, Actual Outflows, and Scheduled AP Outflows.
    - Classifies line items into Operating, Investing, Financing, or Unclassified.
    - Computes daily rolling balances:
@@ -649,7 +601,7 @@ A company with $250,000 cash and $80,000 in scheduled AP due over 30 days runs a
 
 #### Related features
 - [3.2 Payment Terms](#32-payment-terms--due-date-governance)
-- [3.4 Autonomous AI Reconciliation](#34-autonomous-ai-reconciliation-11--5-layer-fee-protocol)
+- [3.4 Autonomous AI Reconciliation](#34-autonomous-ai-reconciliation)
 
 ---
 
@@ -676,7 +628,7 @@ B2B payment fraud (such as CEO fraud or vendor account takeover) causes billions
 6. Export the verified clean invoices CSV for ERP ingestion.
 
 #### What happens in the backend?
-1. Evaluated by [`fraud_detection_service.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/fraud_detection_service.py) via [`controllers/fraud_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/fraud_controller.py).
+1. Evaluated by [`fraud_detection_service.py`](backend/services/fraud_detection_service.py) via [`backend/api/controllers/fraud_controller.py`](backend/api/controllers/fraud_controller.py).
 2. Runs 5 automated security layers:
    - **Bank Account Hijack:** Compares bank account & routing numbers against `Vendor` records.
    - **Domain Spoofing:** Uses Levenshtein distance and homoglyph detection (e.g. `c1oudflare.com` vs `cloudflare.com`).
@@ -721,7 +673,7 @@ Ensures strict multi-tenant data isolation, enforces separation of duties, and c
 5. Navigate to **Roles** (`/settings/roles`) to build custom role matrices.
 
 #### What happens in the backend?
-1. Managed via [`controllers/organization_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/organization_controller.py) and [`rbac_service.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/rbac_service.py).
+1. Managed via [`backend/api/controllers/organization_controller.py`](backend/api/controllers/organization_controller.py) and [`rbac_service.py`](backend/services/rbac_service.py).
 2. Active company resolved via `X-Company-ID` HTTP header.
 3. Tenancy verified against `CompanyMembership` and `OrganizationMember`.
 4. Permissions checked via FastAPI dependency `require_permission(permission_key)`.
@@ -762,7 +714,7 @@ Provides immediate operational guidance without requiring users to leave the wor
 4. If unresolved, click **Create Support Ticket**, select priority, and submit.
 
 #### What happens in the backend?
-1. Evaluated by [`support_agent.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/support_agent.py) via [`controllers/support_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/support_controller.py).
+1. Evaluated by [`support_agent.py`](backend/ai/support_agent.py) via [`backend/api/controllers/support_controller.py`](backend/api/controllers/support_controller.py).
 2. **Strict Guardrail Policy:** The agent is strictly restricted to SynaptiFi operations. Queries on general trivia, coding, or non-finance topics are politely refused.
 3. Creates a `SupportTicket` record with `sla_deadline = now() + 24h/48h`.
 
@@ -777,7 +729,7 @@ Agent responds: *"Yes! SynaptiFi's Multi-Transaction Split Reconciliation Engine
 - Asking the support agent general non-financial questions. The guardrail engine will reject the query.
 
 #### Related features
-- [3.4 Autonomous AI Reconciliation](#34-autonomous-ai-reconciliation-11--5-layer-fee-protocol)
+- [3.4 Autonomous AI Reconciliation](#34-autonomous-ai-reconciliation)
 
 ---
 
@@ -802,7 +754,7 @@ Enforces fair-use resource limits, automates monthly billing cycles, and gates a
 5. Instantaneous plan activation occurs upon webhook confirmation.
 
 #### What happens in the backend?
-1. Handled by [`billing_service.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/billing_service.py) and [`stripe_billing_service.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/stripe_billing_service.py).
+1. Handled by [`billing_service.py`](backend/services/billing_service.py) and [`stripe_billing_service.py`](backend/services/stripe_billing_service.py).
 2. Validates usage limits using FastAPI dependency `check_usage_limit`.
 3. Verifies incoming webhook HMAC-SHA256 signatures (`stripe-signature` or `X-Razorpay-Signature`).
 4. On `checkout.session.completed` or `subscription.charged`:
@@ -900,8 +852,8 @@ The complete end-to-end lifecycle of a vendor invoice within SynaptiFi is govern
 SynaptiFi implements a dual-entity tax model separating gross document totals from net reconciliation amounts.
 
 #### Database Architecture:
-- [`Invoice.tax_applied`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/models.py#L93): Boolean flag indicating whether tax breakdown is active.
-- [`InvoiceTax`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/models.py): Child table linked via foreign key `invoice_id -> invoices.id`:
+- [`Invoice.tax_applied`](backend/db/models.py#L93): Boolean flag indicating whether tax breakdown is active.
+- [`InvoiceTax`](backend/db/models.py): Child table linked via foreign key `invoice_id -> invoices.id`:
   - `subtotal`: Net amount before tax (Float).
   - `tax_amount`: Calculated tax amount (Float).
   - `total`: Gross document total inclusive of tax (Float).
@@ -983,7 +935,7 @@ Consider an invoice issued by "Acme Logistics" for **$200.00**:
 ### 7.2 Safety Gates Against Blind Aggregation
 A critical flaw in naive matching algorithms is the blind aggregation of arbitrary numbers (e.g., summing an unrelated coffee receipt of $15 with a software charge of $185 to settle a $200 hardware invoice).
 
-SynaptiFi enforces five strict safety gates in [`multi_reconciler.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/multi_reconciler.py):
+SynaptiFi enforces five strict safety gates in [`multi_reconciler.py`](backend/reconciliation/multi_reconciler.py):
 1. **Strict Vendor Identity Gate:** Candidate transactions **must** share normalized vendor name tokens or vendor acronyms with the target invoice. Transactions from different vendors are never aggregated.
 2. **Invoice Reference Conflict Gate:** If a bank transaction's memo explicitly cites a different invoice reference (e.g. `INV-9999`), it is disqualified from being aggregated into `INV-2000`.
 3. **Date Window Horizon:** Candidate transactions must occur within a bounded window: $[\text{invoice\_date} - 14\text{ days}, \text{due\_date} + 45\text{ days}]$.
@@ -1031,7 +983,7 @@ If an operator inspects a proposed partial match and determines that the bank de
 
 ## 9. Exception Review Operations & State Transitions
 
-The Exception Review Escrow ([`controllers/exceptions_controller.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/controllers/exceptions_controller.py)) supports three primary operations:
+The Exception Review Escrow ([`backend/api/controllers/exceptions_controller.py`](backend/api/controllers/exceptions_controller.py)) supports three primary operations:
 
 ### 9.1 Operation Comparison Matrix
 | Dimension | Approve & Mark Paid | Accept Partial Match | Reject / Void Invoice |
@@ -1093,7 +1045,7 @@ When an executive queries the AI Search Agent regarding an invoice, vendor, or b
 ### 11.1 Tenancy Resolution Protocol
 1. User authenticates via JWT Bearer token (`auth.py`).
 2. Incoming HTTP requests present the active legal entity ID in the `X-Company-ID` header.
-3. The RBAC dependency ([`rbac_service.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/rbac_service.py)) verifies:
+3. The RBAC dependency ([`rbac_service.py`](backend/services/rbac_service.py)) verifies:
    - Does the user hold an active `CompanyMembership` for this `company_id`?
    - Or is the user the `owner_user_id` of the parent `Organization`?
 4. If verified, the database session scopes all queries to `company_id = active_company_id`.
@@ -1153,7 +1105,7 @@ developer       webhook.manage             Configure and test external webhook e
 ## 12. B2B SaaS Subscription Billing & Webhook Engine
 
 ### 12.1 Subscription Plans & Entitlements Specification
-Audited directly from [`billing_service.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/billing_service.py#L51):
+Audited directly from [`billing_service.py`](backend/services/billing_service.py#L51):
 
 | Feature / Limit | 3-Day Free Trial | Starter Plan | Pro Plan (Popular) | Business Plan | Enterprise Plan |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -1176,8 +1128,8 @@ Audited directly from [`billing_service.py`](file:///home/ubuntu/.ao/data/worktr
 
 ### 12.2 Webhook Lifecycle & Security
 SynaptiFi provides dual payment gateway webhook support:
-- **Stripe Webhooks:** Handled in [`stripe_billing_service.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/stripe_billing_service.py). Verifies `stripe-signature` via `stripe.Webhook.construct_event`. Processes `checkout.session.completed`, `customer.subscription.updated`, and `customer.subscription.deleted`.
-- **Razorpay Webhooks:** Handled in [`billing_service.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/billing_service.py). Computes HMAC-SHA256 over raw payload body using `RAZORPAY_WEBHOOK_SECRET`.
+- **Stripe Webhooks:** Handled in [`stripe_billing_service.py`](backend/services/stripe_billing_service.py). Verifies `stripe-signature` via `stripe.Webhook.construct_event`. Processes `checkout.session.completed`, `customer.subscription.updated`, and `customer.subscription.deleted`.
+- **Razorpay Webhooks:** Handled in [`billing_service.py`](backend/services/billing_service.py). Computes HMAC-SHA256 over raw payload body using `RAZORPAY_WEBHOOK_SECRET`.
 - **Idempotency Protection:** Event IDs are verified against `stripe_processed_events` table before execution. Duplicate event payloads are rejected with HTTP 200 OK.
 - **Quota Resets:** Upon subscription renewal confirmation, `UsageTracker.invoices_processed_count` is atomically reset to 0, and the billing cycle timestamps are advanced by 30 days.
 
@@ -1243,11 +1195,11 @@ SynaptiFi operates as an ensemble of six specialized, coordinated AI agents:
 ```
 
 1. **Document Vision OCR Agent:** Ingests complex, unstructured invoices and bank statements without manual templates.
-2. **LangGraph Autonomous Reconciliation Agent ([`agent.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/agent.py)): Iterates through pending transactions, executes candidate pairing, evaluates tolerances, and manages state transitions.
-3. **ReAct Duplicate Transaction Checker ([`duplicate_checker.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/duplicate_checker.py)): Employs two-pass calibration, multi-signal scoring, and connected component grouping to catch subtle duplicates.
-4. **Natural Language Financial Intelligence Agent ([`ai_search_agent.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/ai_search_agent.py)): Answers natural language inquiries while enforcing strict Direct vs Related data scope separation.
-5. **Predictive Treasury Agent ([`cash_flow_service.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/cash_flow_service.py)): Generates 13-week rolling cash forecasts and executes 12 automated liquidity risk checks.
-6. **Customer Support Helpdesk Agent ([`support_agent.py`](file:///home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/support_agent.py)): Provides technical support with domain guardrails that refuse non-finance queries.
+2. **LangGraph Autonomous Reconciliation Agent ([`agent.py`](backend/reconciliation/agent.py)): Iterates through pending transactions, executes candidate pairing, evaluates tolerances, and manages state transitions.
+3. **ReAct Duplicate Transaction Checker ([`duplicate_checker.py`](backend/reconciliation/duplicate_checker.py)): Employs two-pass calibration, multi-signal scoring, and connected component grouping to catch subtle duplicates.
+4. **Natural Language Financial Intelligence Agent ([`ai_search_agent.py`](backend/ai/ai_search_agent.py)): Answers natural language inquiries while enforcing strict Direct vs Related data scope separation.
+5. **Predictive Treasury Agent ([`cash_flow_service.py`](backend/services/cash_flow_service.py)): Generates 13-week rolling cash forecasts and executes 12 automated liquidity risk checks.
+6. **Customer Support Helpdesk Agent ([`support_agent.py`](backend/ai/support_agent.py)): Provides technical support with domain guardrails that refuse non-finance queries.
 
 ---
 
@@ -1424,10 +1376,10 @@ GMAIL_APP_PASSWORD=xxxx-xxxx-xxxx-xxxx
 source /home/ubuntu/.ao/data/worktrees/autonomous-office-of-the-cfo/autonomous-office-of-the-cfo-4/venv/bin/activate
 
 # 2. Execute database table initialization and RBAC seeding
-python3 -c "import asyncio; from database import init_db; asyncio.run(init_db())"
+python3 -c "import asyncio; from backend.db import database, models; asyncio.run(database.init_db())"
 
 # 3. Launch FastAPI backend via Uvicorn
-uvicorn main:app --host 0.0.0.0 --port 8000 --workers 4
+uvicorn backend.main:app --host 0.0.0.0 --port 8000 --workers 4
 
 # 4. Compile React Frontend
 cd frontend

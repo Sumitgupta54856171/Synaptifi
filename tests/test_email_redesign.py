@@ -1,8 +1,8 @@
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
-from main import app
-from database import engine, init_db
+from backend.main import app
+from backend.db.database import engine, init_db
 
 
 @pytest.fixture(autouse=True)

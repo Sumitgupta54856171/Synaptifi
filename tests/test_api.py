@@ -3,8 +3,8 @@
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
-from main import app
-from database import engine, init_db
+from backend.main import app
+from backend.db.database import engine, init_db
 
 
 @pytest.fixture(autouse=True)
@@ -99,7 +99,7 @@ async def test_agent_reconciliation_exact_match():
 
 @pytest.mark.asyncio
 async def test_agent_reconciliation_partial_and_no_match():
-    """Test partial match and no match trigger 'exception_human_review'."""
+    """Only an unresolved invoice goes to review."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         # 1. Invoice with partial payment in ledger
         await client.post(
@@ -128,12 +128,13 @@ async def test_agent_reconciliation_partial_and_no_match():
         recon_data = recon_resp.json()
         assert recon_data["total_processed"] == 2
         assert recon_data["reconciled_paid_count"] == 0
-        assert recon_data["flagged_exception_count"] == 2
+        assert recon_data["flagged_exception_count"] == 1
+        assert recon_data["partial_count"] == 1
 
-        # Verify Snowflake invoice is exception_human_review with partial note
+        # Verify Snowflake is recorded as a partial payment
         snow_inv = (await client.get("/api/invoices/1")).json()
-        assert snow_inv["status"] == "exception_human_review"
-        assert "Partial payment detected" in snow_inv["resolution_notes"]
+        assert snow_inv["status"] == "partial_payment"
+        assert "Outstanding $2000.00" in snow_inv["resolution_notes"]
 
         # Verify Stripe invoice is exception_human_review with no match note
         stripe_inv = (await client.get("/api/invoices/2")).json()
@@ -250,8 +251,9 @@ async def test_prevent_double_matching():
         data = recon_resp.json()
 
         assert data["total_processed"] == 2
-        assert data["reconciled_paid_count"] == 1
-        assert data["flagged_exception_count"] == 1
+        assert data["reconciled_paid_count"] == 0
+        assert data["flagged_exception_count"] == 2
+        assert data["unallocated_count"] == 1
 
 
 @pytest.mark.asyncio
@@ -351,3 +353,35 @@ async def test_langgraph_react_agent_fuzzy_matching_and_wire_fees():
 
 
 
+
+
+async def test_receipt_lock_and_unallocated_queue():
+    import asyncio
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        invoice = {"vendor_name": "Acme", "amount": 600, "due_date": "2026-10-20"}
+        receipt = {"description": "Acme", "received_amount": 600, "transaction_date": "2026-10-20"}
+        assert (await client.post("/api/invoices/", json=invoice)).status_code == 201
+        assert (await client.post("/api/ledger/", json=receipt)).status_code == 201
+        endpoint = "/api/agent/run-reconciliation"
+        for limit in [0, 11]:
+            assert (await client.post(endpoint, json={"combination_limit": limit})).status_code == 422
+        queue = "/api/reconciliation/unallocated"
+        assert (await client.get(queue)).json()["total"] == 1
+        assert not (await client.get(queue + "?offset=20")).json()["items"]
+        runs = await asyncio.gather(client.post(endpoint), client.post(endpoint))
+        assert sorted(r.json()["paid"] for r in runs) == [0, 1]
+        assert (await client.get(queue)).json() == {"total": 0, "items": []}
+
+
+async def test_manual_partial_requires_real_payment():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        invoice = {"vendor_name": "Acme", "amount": 600, "due_date": "2026-10-20"}
+        result = await client.post("/api/invoices/", json=invoice)
+        await client.post("/api/agent/run-reconciliation")
+        url = f"/api/exceptions/{result.json()['id']}/accept-partial-match"
+        assert (await client.post(url, json={})).status_code == 409
+        receipt = {"description": "Other", "received_amount": 10, "transaction_date": "2026-10-20"}
+        await client.post("/api/ledger/", json=receipt)
+        assert (await client.post(url, json={})).status_code == 409
+        assert (await client.get("/api/reconciliation/unallocated")).json()["total"] == 1

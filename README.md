@@ -56,18 +56,14 @@ Modern finance departments spend hundreds of hours manually cross-referencing ve
 - **Auto-Persistence:** Extracted invoices are validated and saved into PostgreSQL in `pending` status, ready for autonomous reconciliation.
 
 ### 2. Autonomous Reconciliation Engine (LangGraph)
-- **Stateful Graph Execution:** Implemented in `agent.py` using LangGraph to evaluate invoice states through structured nodes and conditional edges.
-- **Multi-Way Matching Logic:**
-  - **Exact Match:** When an unmatched bank ledger deposit matches the invoice amount and description, the invoice is set to `paid`, linked to `#LEDGER-{id}`, and the ledger entry is marked `is_matched = True`.
-  - **Partial Payment:** When a deposit is found with an amount lower than the invoice, it logs the discrepancy and routes to `exception_human_review`.
-  - **Unmatched Deposit:** When no matching bank transaction exists, it routes to `exception_human_review`.
+The [LangGraph workflow](backend/reconciliation/README.md) checks merchant names, verified parents, individual amounts and open balances. It records partial receipts and sends unresolved invoices to human review. One deposit can cover multiple invoices only when the user enables that option.
 
 ### 3. Human-in-the-Loop Exception Management
 - Dedicated **Exceptions Review Queue** allows finance officers to inspect discrepancy notes, view invoice details, and take human action.
 - One-click **Approve** (marks as paid with audit note) or **Reject** (marks as rejected with dispute rationale).
 
 ### 4. Autonomous Vendor Follow-up (Real Gmail SMTP)
-- **Automatic Draft Generation:** When an invoice enters `exception_human_review`, the LangGraph agent autonomously drafts a personalized email to the vendor explaining the discrepancy.
+- **On-demand Draft Generation:** When a reviewer requests an email, the application drafts a personalized email to the vendor explaining the discrepancy.
 - **Markdown-Free Plain Text Sanitization:** All raw markdown symbols (`**`, `###`, `---`, `*`) are automatically stripped, producing executive plain text.
 - **Real Gmail Delivery:** Integrates with `smtp.gmail.com` via Google App Passwords on SSL (port 465) or STARTTLS (port 587) with live audit logging.
 - **Human Review Dialog:** Review, customize, and edit the recipient and message before dispatching.
@@ -96,8 +92,9 @@ flowchart TD
         F -->|"Fetch Pending Invoices & Ledger"| H
         H --> I{"Match Evaluation"}
         I -->|"Exact Match"| J["Status: paid & Link Ledger Record"]
-        I -->|"Partial or Unmatched"| K["Status: exception_human_review"]
-        K --> L["Autonomous Vendor Email Draft Node"]
+        I -->|"Partial"| P1["Status: partial_payment"] --> F
+        I -->|"Unmatched"| K["Status: exception_human_review"]
+        K --> L["On-demand Vendor Email Draft"]
         L -->|"Save Draft"| F
         J --> F
     end
@@ -119,19 +116,23 @@ flowchart TD
 
 ```
 autonomous-office-of-the-cfo/
-├── main.py                     # FastAPI app, CORS, lifespan, routes & Clerk dependencies
-├── agent.py                    # LangGraph autonomous multi-way matching & email agent
-├── celery_app.py               # Celery application configuration for async tasks
-├── file_extractor.py           # PyMuPDF + LangChain/OpenAI PDF invoice vision extractor
-├── email_service.py            # Gmail SMTP delivery service (SSL/STARTTLS) with plain text cleaning
-├── database.py                 # SQLAlchemy 2.0 async engine and session injection
-├── models.py                   # ORM models (Invoice, BankLedger) with audit fields
-├── schemas.py                  # Pydantic v2 schemas for request and response validation
-├── auth.py                     # Clerk JWT verification middleware & dependencies
-├── seed_data.py                # Database population script with realistic CFO demo data
+├── backend/
+│   ├── main.py                 # FastAPI startup, middleware and router registration
+│   ├── api/                    # Request and response schemas
+│   │   └── controllers/        # HTTP endpoints grouped by domain
+│   ├── core/                   # Authentication, rate limits and shared paths
+│   ├── db/                     # Async sessions, schema setup and ORM models
+│   ├── reconciliation/         # Matching agents, fee rules, duplicates and audits
+│   ├── ai/                     # Model providers, entity resolution, search and support
+│   ├── documents/              # Invoice and bank statement extraction and merging
+│   ├── services/               # Billing, permissions, tax, fraud, cash flow and email
+│   ├── workers/                # Celery tasks and local extraction fallback
+│   └── scripts/                # Demo seeding and dataset reconciliation
+├── main.py                     # Compatibility entry point for uvicorn main:app
+├── celery_app.py               # Compatibility entry point for Celery
 ├── requirements.txt            # Python dependencies (FastAPI, Celery, LangGraph, etc.)
 ├── Dockerfile                  # Container build instructions
-├── docker-compose.yml          # PostgreSQL 16 + RabbitMQ + FastAPI orchestration
+├── docker-compose.yml          # PostgreSQL 16 + FastAPI orchestration
 ├── tests/
 │   └── test_api.py             # Pytest async test suite
 └── frontend/                   # React (Vite) + Tailwind + shadcn/ui Dashboard
@@ -351,7 +352,7 @@ cp .env.example .env
 | Variable | Description | Demo / Placeholder Value |
 |:---|:---|:---|
 | `DATABASE_URL` | PostgreSQL async connection URI | `postgresql+asyncpg://postgres:postgres@localhost:5432/autocfo` |
-| `OPENAI_API_KEY` | OpenAI API key for invoice vision & LangGraph agent | `sk-proj-demo1234567890abcdefghijklmnopqrstuvwxyz` |
+| `OPENAI_API_KEY` | OpenAI API key for invoice vision | `sk-proj-demo1234567890abcdefghijklmnopqrstuvwxyz` |
 | `CELERY_BROKER_URL` | RabbitMQ broker URL for async task queues | `amqp://guest:guest@localhost:5672//` |
 | `CELERY_RESULT_BACKEND` | Celery result storage backend | `rpc://` |
 | `CLERK_SECRET_KEY` | Clerk secret key for backend JWT verification | `sk_test_demo1234567890abcdefghijklmnopqrstuvwxyz` |
@@ -414,10 +415,10 @@ source venv/bin/activate
 pip install -r requirements.txt
 
 # 3. Ensure PostgreSQL is running and initialize database
-python -c "import asyncio, database; asyncio.run(database.init_db())"
+python -c "import asyncio; from backend.db import database, models; asyncio.run(database.init_db())"
 
 # 4. Start the FastAPI server
-uvicorn main:app --reload --host 0.0.0.0 --port 8000
+uvicorn backend.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
 ### 2. Background Task Worker (Celery + RabbitMQ)
@@ -425,7 +426,7 @@ uvicorn main:app --reload --host 0.0.0.0 --port 8000
 # Ensure RabbitMQ server is active (default port 5672)
 # In a separate terminal, activate the virtual environment and start Celery:
 source venv/bin/activate
-celery -A celery_app.celery_app worker --loglevel=info -c 1
+celery -A backend.workers.celery_app:celery_app worker --loglevel=info -c 1
 ```
 
 ### 3. Frontend Dashboard Setup (React + Vite)
@@ -471,7 +472,8 @@ Test coverage includes:
 
 Populate the database with realistic demo scenarios (exact matches, partial payments, unmatched invoices, and multi-vendor transactions):
 ```bash
-python seed_data.py
+# This clears invoices and bank ledger records. Use a disposable demo database.
+python -m backend.scripts.seed_data
 ```
 
 Then visit the web dashboard at `http://localhost:5173` or trigger the AI reconciliation engine via the UI or cURL:

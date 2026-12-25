@@ -61,7 +61,7 @@ export function RegisterForm({
       {/* 2. Organization Name input (Only shown for $199 Enterprise and $300 Business plans) */}
       {selectedPlan === 'enterprise' || selectedPlan === 'business' ? (
         <div className="space-y-1.5 animate-in fade-in">
-          <label className="text-xs font-medium text-foreground flex items-center justify-between">
+          <label htmlFor="field-0" className="text-xs font-medium text-foreground flex items-center justify-between">
             <span className="flex items-center gap-1.5">
               <Building2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
               Organization / Legal Firm Name
@@ -73,7 +73,7 @@ export function RegisterForm({
               {selectedPlan === 'enterprise' ? 'Assigned: Admin Role' : 'Assigned: Owner Role'}
             </Badge>
           </label>
-          <Input
+          <Input id="field-0"
             type="text"
             placeholder="e.g. Apex Global Financial"
             value={organizationName}
@@ -102,11 +102,11 @@ export function RegisterForm({
 
       {/* Full Legal Name */}
       <div className="space-y-1.5">
-        <label className="text-xs font-medium text-foreground flex items-center gap-1.5">
+        <label htmlFor="field-1" className="text-xs font-medium text-foreground flex items-center gap-1.5">
           <UserIcon className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
           Full Legal / Professional Name
         </label>
-        <Input
+        <Input id="field-1"
           type="text"
           placeholder="e.g. Alex Vance"
           value={fullName}
@@ -118,11 +118,11 @@ export function RegisterForm({
 
       {/* Email Field */}
       <div className="space-y-1.5">
-        <label className="text-xs font-medium text-foreground flex items-center gap-1.5">
+        <label htmlFor="field-2" className="text-xs font-medium text-foreground flex items-center gap-1.5">
           <Mail className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
           Work Email Address
         </label>
-        <Input
+        <Input id="field-2"
           type="email"
           placeholder="executive@company.com"
           value={email}
@@ -134,7 +134,7 @@ export function RegisterForm({
 
       {/* Password Field */}
       <div className="space-y-1.5">
-        <label className="text-xs font-medium text-foreground flex items-center justify-between">
+        <label htmlFor="field-3" className="text-xs font-medium text-foreground flex items-center justify-between">
           <span className="flex items-center gap-1.5">
             <Lock className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
             Password
@@ -142,7 +142,7 @@ export function RegisterForm({
           <span className="text-[10px] text-muted-foreground">Min 6 characters</span>
         </label>
         <div className="relative">
-          <Input
+          <Input id="field-3"
             type={showPassword ? 'text' : 'password'}
             placeholder="••••••••••••"
             value={password}
@@ -152,7 +152,8 @@ export function RegisterForm({
           />
           <button
             type="button"
-            onClick={() => setShowPassword(!showPassword)}
+            aria-label={showPassword ? "Hide password" : "Show password"}
+              onClick={() => setShowPassword(!showPassword)}
             className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
           >
             {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -162,7 +163,7 @@ export function RegisterForm({
 
       {/* Country Selection */}
       <div className="space-y-1.5">
-        <label className="text-xs font-medium text-foreground flex items-center justify-between">
+        <label htmlFor="field-4" className="text-xs font-medium text-foreground flex items-center justify-between">
           <span className="flex items-center gap-1.5">
             <Globe className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
             Country / Regional Headquarters
@@ -175,7 +176,7 @@ export function RegisterForm({
           </Badge>
         </label>
         <div className="relative">
-          <select
+          <select id="field-4"
             value={country}
             onChange={(e) => setCountry(e.target.value)}
             className="w-full bg-background border border-input focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-md text-xs py-2 px-3 text-foreground outline-none transition-colors appearance-none cursor-pointer"

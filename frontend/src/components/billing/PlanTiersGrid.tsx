@@ -32,7 +32,7 @@ export function PlanTiersGrid({
         </p>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 lg:gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 min-[1460px]:grid-cols-4 gap-4 lg:gap-6">
         {/* 1. Starter Plan */}
         <div
           className={`rounded-2xl border p-6 flex flex-col justify-between transition-all bg-white dark:bg-zinc-900/60 shadow-sm ${
@@ -42,7 +42,7 @@ export function PlanTiersGrid({
           }`}
         >
           <div className="space-y-5">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap gap-1 items-center justify-between">
               <div>
                 <h3 className="text-lg font-bold text-slate-900 dark:text-white">Starter</h3>
                 <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
@@ -60,7 +60,7 @@ export function PlanTiersGrid({
               <span className="text-[11px] text-slate-400 ml-2">(₹1,250 INR)</span>
             </div>
 
-            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-zinc-800/50 text-xs font-semibold text-slate-700 dark:text-zinc-300 flex items-center justify-between">
+            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-zinc-800/50 text-xs font-semibold text-slate-700 dark:text-zinc-300 flex flex-wrap gap-1 items-center justify-between">
               <span>Monthly Quota:</span>
               <span className="text-indigo-600 dark:text-indigo-400 font-bold">100 Invoices/mo</span>
             </div>
@@ -118,7 +118,7 @@ export function PlanTiersGrid({
           </div>
 
           <div className="space-y-5">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap gap-1 items-center justify-between">
               <div>
                 <h3 className="text-lg font-bold text-slate-900 dark:text-white">Pro</h3>
                 <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">Full AI reconciliation power</p>
@@ -134,7 +134,7 @@ export function PlanTiersGrid({
               <span className="text-[11px] text-slate-400 ml-2">(₹4,100 INR)</span>
             </div>
 
-            <div className="p-2.5 rounded-lg bg-indigo-100/60 dark:bg-indigo-950/40 text-xs font-semibold text-indigo-900 dark:text-indigo-200 flex items-center justify-between border border-indigo-200 dark:border-indigo-900/50">
+            <div className="p-2.5 rounded-lg bg-indigo-100/60 dark:bg-indigo-950/40 text-xs font-semibold text-indigo-900 dark:text-indigo-200 flex flex-wrap gap-1 items-center justify-between border border-indigo-200 dark:border-indigo-900/50">
               <span>Monthly Quota:</span>
               <span className="text-indigo-600 dark:text-indigo-400 font-bold">500 Invoices/mo</span>
             </div>
@@ -188,7 +188,7 @@ export function PlanTiersGrid({
           }`}
         >
           <div className="space-y-5">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap gap-1 items-center justify-between">
               <div>
                 <h3 className="text-lg font-bold text-slate-900 dark:text-white">Enterprise</h3>
                 <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">High volume autonomous finance</p>
@@ -204,7 +204,7 @@ export function PlanTiersGrid({
               <span className="text-[11px] text-slate-400 ml-2">(₹16,500 INR)</span>
             </div>
 
-            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-zinc-800/50 text-xs font-semibold text-slate-700 dark:text-zinc-300 flex items-center justify-between">
+            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-zinc-800/50 text-xs font-semibold text-slate-700 dark:text-zinc-300 flex flex-wrap gap-1 items-center justify-between">
               <span>Monthly Quota:</span>
               <span className="text-indigo-600 dark:text-indigo-400 font-bold">5,000 Invoices/mo</span>
             </div>
@@ -262,7 +262,7 @@ export function PlanTiersGrid({
           </div>
 
           <div className="space-y-5">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap gap-1 items-center justify-between">
               <div>
                 <h3 className="text-lg font-bold text-slate-900 dark:text-white">Business</h3>
                 <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">Multi-company, 20 seats &amp; RBAC</p>
@@ -283,7 +283,7 @@ export function PlanTiersGrid({
               </Badge>
             </div>
 
-            <div className="p-2.5 rounded-lg bg-purple-100/60 dark:bg-purple-950/40 text-xs font-semibold text-purple-900 dark:text-indigo-200 flex items-center justify-between border border-purple-200 dark:border-purple-900/50">
+            <div className="p-2.5 rounded-lg bg-purple-100/60 dark:bg-purple-950/40 text-xs font-semibold text-purple-900 dark:text-indigo-200 flex flex-wrap gap-1 items-center justify-between border border-purple-200 dark:border-purple-900/50">
               <span>Monthly Quota:</span>
               <span className="text-purple-600 dark:text-purple-400 font-bold">3,000 Invoices/mo</span>
             </div>

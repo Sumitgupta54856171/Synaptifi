@@ -9,7 +9,7 @@ Verifies:
 
 from datetime import datetime, timezone
 import pytest
-from support_agent import (
+from backend.ai.support_agent import (
     OUT_OF_SCOPE_REFUSAL_MESSAGE,
     clean_support_text,
     compute_ticket_sla,

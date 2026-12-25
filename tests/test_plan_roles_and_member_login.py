@@ -18,10 +18,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
-from database import Base, get_db
-from models import User, Organization, OrganizationMember, Company, CompanyMembership, Invoice, InvoiceStatus
-from main import app
-from auth import hash_password, create_access_token
+from backend.db.database import Base, get_db
+from backend.db.models import User, Organization, OrganizationMember, Company, CompanyMembership, Invoice, InvoiceStatus
+from backend.main import app
+from backend.core.auth import hash_password, create_access_token
 
 
 @pytest.fixture

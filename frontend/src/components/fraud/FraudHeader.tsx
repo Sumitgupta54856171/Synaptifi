@@ -63,7 +63,7 @@ export function FraudHeader({
           className="bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm gap-2 h-9 px-3"
         >
           {exportingCsv ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-          <span className="hidden sm:inline">Download CSV ({cleanCount})</span>
+          <span>Download CSV ({cleanCount})</span>
         </Button>
 
         <Button
@@ -74,7 +74,7 @@ export function FraudHeader({
           className="gap-2 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 h-9 px-3"
         >
           {importingClean ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileCheck2 className="h-4 w-4" />}
-          <span className="hidden sm:inline">Import Clean</span>
+          <span>Import Clean</span>
         </Button>
 
         <Button
@@ -85,7 +85,7 @@ export function FraudHeader({
           className="gap-2 h-9 px-3"
         >
           {scanningDb ? <Loader2 className="h-4 w-4 animate-spin" /> : <Database className="h-4 w-4" />}
-          <span className="hidden sm:inline">Scan DB</span>
+          <span>Scan DB</span>
         </Button>
 
         <Button
@@ -96,7 +96,7 @@ export function FraudHeader({
           className="gap-2 bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 hover:bg-purple-100 h-9 px-3"
         >
           {loadingDemo ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-          <span className="hidden sm:inline">Demo Vectors</span>
+          <span>Demo Vectors</span>
         </Button>
       </div>
     </div>

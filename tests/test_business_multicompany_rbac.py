@@ -27,8 +27,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
-from database import Base
-from models import (
+from backend.db.database import Base
+from backend.db.models import (
     AuditLog,
     BankLedger,
     Company,
@@ -44,8 +44,8 @@ from models import (
     UsageTracker,
     User,
 )
-from billing_service import PLANS
-from rbac_service import (
+from backend.services.billing_service import PLANS
+from backend.services.rbac_service import (
     ALL_PERMISSIONS,
     SYSTEM_ROLES_CONFIG,
     check_company_limit,
@@ -58,7 +58,7 @@ from rbac_service import (
     seed_system_roles_and_permissions,
     validate_can_assign_permissions,
 )
-from stripe_billing_service import (
+from backend.services.stripe_billing_service import (
     create_stripe_checkout_session,
     create_stripe_portal_session,
     handle_stripe_webhook_event,
