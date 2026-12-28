@@ -15,12 +15,19 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.pool import NullPool
+from sqlalchemy.engine import make_url
 
 load_dotenv()
 
 # PostgreSQL async connection URL (default to local Docker/Postgres instance)
 DEFAULT_DB_URL = "postgresql+asyncpg://postgres:postgres@localhost:5432/autocfo"
 DATABASE_URL = os.getenv("DATABASE_URL", DEFAULT_DB_URL)
+
+# The local Docker worker reaches the host's PostgreSQL via the bridge.
+if os.getenv("SYNAPTIFI_DB_HOST") and not os.getenv("TESTING"):
+    url = make_url(DATABASE_URL)
+    if url.host in {"localhost", "127.0.0.1", "::1"}:
+        DATABASE_URL = url.set(host=os.environ["SYNAPTIFI_DB_HOST"]).render_as_string(hide_password=False)
 
 # Normalization: ensure the URL uses the asyncpg driver for PostgreSQL
 if DATABASE_URL.startswith("postgres://"):

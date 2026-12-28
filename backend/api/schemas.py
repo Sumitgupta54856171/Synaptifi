@@ -279,6 +279,8 @@ class RunReconciliationRequest(BaseModel):
     """Optional payload when triggering autonomous AI reconciliation."""
     combination_limit: int = Field(default=5, ge=1, le=10, strict=True)
     allow_many_to_one: bool = Field(default=False, strict=True)
+    preview: bool = Field(default=False, strict=True)
+    retry_exceptions: bool = Field(default=False, strict=True)
     verify_relationships: bool = True
     match_by_value: bool = True
     complete_partials: bool = True

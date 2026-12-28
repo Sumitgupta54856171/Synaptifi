@@ -2,7 +2,7 @@
 
 Tech Stack:
 - Orchestration: LangGraph & LangChain
-- AI Model: Qwen 2.5 / MiniMax (via Fireworks AI Inference API)
+- AI Model: MiniMax M3 (via Fireworks AI Inference API)
 - Deduplication: Intra-document in-batch candidate pairing + concurrent AI audit
 - Calibration: Multi-signal scoring, negative signal penalties, second-pass verification,
   connected component duplicate grouping.

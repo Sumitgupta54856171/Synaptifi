@@ -1,0 +1,53 @@
+# Docker workers for the host FastAPI server and existing local PostgreSQL.
+services:
+  rabbitmq:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.rabbitmq
+    image: synaptifi-rabbitmq:local
+    hostname: synaptifi-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-synaptifi}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?Set RABBITMQ_DEFAULT_PASS in .env}
+    ports:
+      - "127.0.0.1:${RABBITMQ_PORT:-5672}:5672"
+      - "127.0.0.1:${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+
+  celery:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.celery
+    image: synaptifi-celery:local
+    restart: unless-stopped
+    user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
+    command: ["celery", "-A", "backend.workers.celery_app:celery_app", "worker", "--loglevel=WARNING", "--concurrency=${CELERY_CONCURRENCY:-2}"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://postgres:postgres@localhost:5432/autocfo}
+      SYNAPTIFI_DB_HOST: host.docker.internal
+      FIREWORKS_API_KEY: ${FIREWORKS_API_KEY:-}
+      FIREWORKS_MODEL: ${FIREWORKS_MODEL:-accounts/fireworks/models/minimax-m3}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-synaptifi}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?Set RABBITMQ_DEFAULT_PASS in .env}
+      CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-rpc://}
+    volumes:
+      - ./temp:/app/temp
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A backend.workers.celery_app:celery_app inspect ping -d celery@$$HOSTNAME --timeout=5 | grep -q pong"]
+      interval: 45s
+      timeout: 15s
+      start_period: 20s
+      retries: 3
+    stop_grace_period: 310s
+
+volumes:
+  rabbitmq_data:

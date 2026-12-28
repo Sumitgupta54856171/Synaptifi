@@ -1,5 +1,5 @@
 """Endpoints for the LangGraph workflow and its unallocated receipts queue."""
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
 
 from backend.api.company_scope import selected_company
@@ -8,6 +8,7 @@ from backend.core.auth import get_user_id, verify_clerk_token
 from backend.db.database import get_db
 from backend.db.models import BankLedger
 from backend.reconciliation.agent import run_autonomous_agent
+from backend.reconciliation.ai_review import FireworksUnavailable
 from backend.reconciliation.storage import free_payments
 
 router = APIRouter(tags=["AI Agent"])
@@ -21,7 +22,10 @@ async def scope(request: Request, user=Depends(verify_clerk_token), db=Depends(g
 @router.post("/api/agent/run-reconciliation")
 async def run_reconciliation_endpoint(payload: RunReconciliationRequest | None = None, tenant=Depends(scope)):
     uid, company = tenant
-    return await run_autonomous_agent(uid, company, **(payload.model_dump() if payload else {}))
+    try:
+        return await run_autonomous_agent(uid, company, **(payload.model_dump() if payload else {}))
+    except FireworksUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
 
 
 @router.post("/api/agent/trigger")

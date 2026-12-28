@@ -16,7 +16,7 @@ TODAY = date.today()
 
 
 @pytest.fixture
-async def db(monkeypatch):
+async def db(monkeypatch, approve_reconciliation):
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

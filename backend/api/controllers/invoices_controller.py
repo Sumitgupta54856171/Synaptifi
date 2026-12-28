@@ -851,7 +851,7 @@ async def upload_invoice(
 
     if celery_ready:
         try:
-            extract_invoice_task.apply_async(args=[file_path, uid, cid], task_id=task_id)
+            extract_invoice_task.apply_async(args=[safe_name, uid, cid], task_id=task_id)
             IN_MEMORY_TASKS[task_id]["dispatched_to_celery"] = True
             logger.info("Enqueued Celery invoice extraction task [%s] for file: %s (user_id=%s)", task_id, file.filename, uid)
         except Exception as exc:
@@ -896,8 +896,8 @@ async def upload_bulk_invoices(
     1. PDF Page Splitting & Regex Pre-filtering (PyMuPDF):
        - Drops blank pages or Terms & Conditions pages that lack 'Total', 'Amount', 'Date', or 'Invoice'.
     2. Hybrid Text/Vision Router:
-       - Text length > 50 chars -> Standard, fast Qwen 2.5 Text LLM.
-       - Text length <= 50 chars -> Render page to base64 image and route to Qwen 2.5 Vision LLM.
+       - Text length > 50 chars -> Fireworks text extraction.
+       - Text length <= 50 chars -> Local OCR followed by Fireworks text extraction.
     3. Async Concurrent Processing:
        - Dispatches concurrent page extractions using asyncio.gather with Semaphore throttling.
        - Aggregates all extracted invoice JSON records into a single list.
@@ -1014,36 +1014,8 @@ async def get_task_status(
             except Exception as e:
                 logger.warning("Celery status inspection error for task [%s]: %s", task_id, e)
 
-        # Self-healing: ONLY if task was dispatched to Celery, but Celery worker didn't pick it up or failed
-        # after a timeout (15s), fallback to local execution once.
-        # NEVER re-trigger local execution if it was already dispatched locally or is already running!
-        elapsed = time.time() - mem_task.get("created_at", time.time())
-        file_path = mem_task.get("file_path")
-        if (
-            mem_task.get("dispatched_to_celery")
-            and not mem_task.get("local_running")
-            and mem_task.get("status") not in ("SUCCESS", "FAILURE")
-            and elapsed > 15.0
-            and file_path
-            and os.path.exists(file_path)
-        ):
-            logger.warning(
-                "Celery task [%s] has been unhandled for %0.1fs. Triggering local fallback execution.",
-                task_id,
-                elapsed,
-            )
-            mem_task["local_running"] = True
-            mem_task["status"] = "PROGRESS"
-            task_type = mem_task.get("task_type", "invoice")
-            task_uid = mem_task.get("user_id", 1)
-            loop = asyncio.get_running_loop()
-            if task_type == "bank_statement":
-                mem_task["message"] = "Extracting bank statement with PyMuPDF & AI..."
-                loop.run_in_executor(None, _run_local_bank_extract, task_id, file_path, task_uid, mem_task.get("company_id"))
-            else:
-                mem_task["message"] = "Extracting document data with PyMuPDF and AI Vision..."
-                loop.run_in_executor(None, _run_local_extract, task_id, file_path, task_uid, mem_task.get("company_id"))
-
+        # A queued task may wait behind another upload. Running a second local
+        # copy after a timeout can save the same bank transactions twice.
         return TaskResponse(
             task_id=task_id,
             status=mem_task.get("status", "PROGRESS"),

@@ -1,0 +1,12 @@
+FROM python:3.12-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng \
+    && rm -rf /var/lib/apt/lists/*
+COPY requirements.txt .
+RUN grep -Ei '^(celery|asyncpg|sqlalchemy|python-dotenv|pymupdf|pydantic|langchain-core|langchain-openai|langgraph|httpx|fastapi|greenlet)==' requirements.txt > worker.txt \
+    && pip install --no-cache-dir -r worker.txt
+COPY backend/ backend/
+RUN mkdir -p /app/temp && chown 1000:1000 /app/temp
+USER 1000:1000
+CMD ["celery", "-A", "backend.workers.celery_app:celery_app", "worker", "--loglevel=INFO", "--concurrency=2"]

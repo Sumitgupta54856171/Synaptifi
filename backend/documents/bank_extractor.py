@@ -31,6 +31,7 @@ from sqlalchemy.pool import NullPool
 
 from backend.db.database import DATABASE_URL
 from backend.documents import fireworks, local_ocr
+from backend.documents import statement_columns as columns
 from backend.documents.file_extractor import clean_amount_value, _detect_csv_delimiter, is_date_pattern
 from backend.db.models import BankLedger
 
@@ -70,9 +71,9 @@ def _page_to_base64_image(page: fitz.Page) -> Optional[str]:
         return None
 
 
-def _normalize_date_str(date_str: str) -> str:
+def _normalize_date_str(date_str: str, day_first=False) -> str:
     """Normalize various date formats into standard YYYY-MM-DD."""
-    cleaned = date_str.strip().strip(",").strip()
+    cleaned = (date_str or "").strip().strip(",").strip()
     # YYYY-MM-DD
     if re.match(r"^\d{4}-\d{2}-\d{2}$", cleaned):
         return cleaned
@@ -81,12 +82,16 @@ def _normalize_date_str(date_str: str) -> str:
     match_slash = re.match(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$", cleaned)
     if match_slash:
         m, d, y = int(match_slash.group(1)), int(match_slash.group(2)), int(match_slash.group(3))
+        if m > 12 or (day_first and d <= 12):
+            d, m = m, d
         return f"{y:04d}-{m:02d}-{d:02d}"
 
     # MM/DD/YY
     match_short_yr = re.match(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{2})$", cleaned)
     if match_short_yr:
         m, d, y = int(match_short_yr.group(1)), int(match_short_yr.group(2)), int(match_short_yr.group(3))
+        if m > 12 or (day_first and d <= 12):
+            d, m = m, d
         full_yr = 2000 + y if y < 70 else 1900 + y
         return f"{full_yr:04d}-{m:02d}-{d:02d}"
 
@@ -271,24 +276,27 @@ def _parse_csv_bank_statement(file_path: str) -> List[ExtractedBankTransaction]:
     desc_col = schema_map["desc_col_idx"]
     ref_col = schema_map["ref_col_idx"]
 
+    credit = columns.header(headers, "credit", "creditamount", "amountcredit", "deposit", "deposits", "depositamount")
+    debit = columns.header(headers, "debit", "debitamount", "withdrawal", "withdrawals", "withdrawalamount")
+    direction = columns.header(headers, "drcr", "crdr", "type", "transactiontype", "debitcredit")
+    if credit >= 0:
+        amount_col = credit
+    elif debit >= 0 and columns.header(headers, "amount", "transactionamount", "received") < 0:
+        return []
+    posted = columns.header(headers, "transactiondate", "postingdate", "date")
+    if posted >= 0:
+        date_col = posted
+    first_day = columns.day_first(data_rows, date_col)
     for row in data_rows:
-        if not any(c.strip() for c in row):
+        if not 0 <= amount_col < len(row) or amount_col in (ref_col, date_col, desc_col, debit):
             continue
-
-        # Extract amount with In-Row recovery
-        amt = 0.0
-        if 0 <= amount_col < len(row):
-            amt = clean_amount_value(row[amount_col])
-
-        if amt <= 0.0:
-            for c_idx, cell in enumerate(row):
-                if c_idx in (date_col, desc_col):
-                    continue
-                cand = clean_amount_value(cell)
-                if cand > 0.0 and not is_date_pattern(cell):
-                    amt = cand
-                    break
-
+        if 0 <= direction < len(row) and row[direction].strip().lower() in {"dr", "debit", "withdrawal"}:
+            continue
+        if 0 <= debit < len(row) and clean_amount_value(row[debit]) != 0:
+            continue
+        if re.search(r"\b(?:dr|debit)\b", row[amount_col], re.I):
+            continue
+        amt = clean_amount_value(row[amount_col])
         if amt <= 0.0:
             continue
 
@@ -301,7 +309,9 @@ def _parse_csv_bank_statement(file_path: str) -> List[ExtractedBankTransaction]:
                 if is_date_pattern(cell):
                     raw_date = cell.strip()
                     break
-        clean_date = _normalize_date_str(raw_date) if raw_date else date.today().isoformat()
+        clean_date = _normalize_date_str(raw_date, first_day) if raw_date else None
+        if not columns.iso_date(clean_date):
+            continue
 
         # Extract description
         raw_desc = ""
@@ -334,7 +344,7 @@ def _fallback_regex_bank_extractor(text: str, filename: str) -> List[ExtractedBa
 
     for line in lines:
         cleaned = line.strip()
-        if not cleaned or len(cleaned) < 8:
+        if not cleaned or len(cleaned) < 8 or re.search(r"\b(debit|dr|withdrawal|reversal)\b", cleaned, re.I):
             continue
 
         # Check for date match: YYYY-MM-DD or MM/DD/YYYY or Mon DD
@@ -410,17 +420,8 @@ def extract_transactions_from_bank_file(file_path: str) -> List[ExtractedBankTra
             logger.info("Parsed %d transaction(s) directly from CSV.", len(csv_results))
             return csv_results
 
-        # If standard CSV parsing didn't pick up columns, feed raw text to LLM
-        try:
-            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                csv_text = f.read(15000)
-            llm_results = _extract_single_page_statement(csv_text, None, filename, 1)
-            if llm_results:
-                return llm_results
-        except Exception as e:
-            logger.warning("CSV LLM fallback error: %s", e)
-
-        return _fallback_regex_bank_extractor(csv_text, filename) if 'csv_text' in locals() else []
+        # A statement with no incoming payments must stay empty.
+        return []
 
     # 2. Image Documents (.png, .jpg, .jpeg)
     if is_image:

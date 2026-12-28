@@ -1,0 +1,12 @@
+.env
+.env.*
+**/.env
+**/.env.*
+.git
+.aws
+.codex
+.agents
+.venv
+**/__pycache__
+**/node_modules
+temp

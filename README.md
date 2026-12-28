@@ -39,7 +39,7 @@
 Modern finance departments spend hundreds of hours manually cross-referencing vendor invoices against bank statements, keying PDF data into accounting ledgers, and chasing vendors for missing receipts or partial wire payments.
 
 **AutoCFO** transforms this workflow into an autonomous, self-healing system:
-1. **Intelligent Ingestion:** Ingests single or multi-page invoice PDFs via PyMuPDF and extracts structured invoice data with OpenAI GPT-4o-mini in background Celery worker queues.
+1. **Intelligent Ingestion:** Ingests single or multi-page invoice PDFs via PyMuPDF and extracts structured invoice data with Fireworks AI in background Celery worker queues.
 2. **Autonomous Multi-Way Matching:** Uses a LangGraph AI workflow to compare invoices against bank transactions, automatically approving exact matches and preventing double-matching.
 3. **Safe Exception Routing:** Detects anomalies (partial payments, vendor mismatches, missing bank deposits) and routes them to the CFO Exception Queue.
 4. **Autonomous Vendor Communication:** Autonomously drafts discrepancy emails and dispatches them via Gmail SMTP with human sign-off.
@@ -52,8 +52,10 @@ Modern finance departments spend hundreds of hours manually cross-referencing ve
 ### 1. Asynchronous AI Invoice Vision Extraction
 - **Celery + RabbitMQ:** Non-blocking file upload architecture. Uploaded documents return immediately with a `task_id` for real-time polling.
 - **PyMuPDF (`fitz`) Text & Layout Analysis:** Rapidly extracts raw text and positional layout information from single-page receipts and multi-page PDF packets.
-- **Multi-Invoice Splitting:** LangChain and OpenAI structured outputs identify and split multiple distinct vendor invoices contained in a single multi-page PDF document.
+- **Multi-Invoice Splitting:** The extractor processes each invoice page separately. Tesseract reads scanned pages locally and Fireworks extracts structured fields from text.
 - **Auto-Persistence:** Extracted invoices are validated and saved into PostgreSQL in `pending` status, ready for autonomous reconciliation.
+
+For local development, install Tesseract with English language data on the API and worker hosts. The Docker image includes both packages. Restart both processes after changing the environment. The extraction service sends document text or sample CSV rows to Fireworks when configured. If the API is unavailable, local parsing handles supported layouts. Check the extracted dates and totals before reconciliation.
 
 ### 2. Autonomous Reconciliation Engine (LangGraph)
 The [LangGraph workflow](backend/reconciliation/README.md) checks merchant names, verified parents, individual amounts and open balances. It records partial receipts and sends unresolved invoices to human review. One deposit can cover multiple invoices only when the user enables that option.
@@ -83,14 +85,20 @@ flowchart TD
         A["Vendor PDF Upload"] -->|"POST /api/invoices/upload-async"| B["FastAPI Endpoint"]
         B -->|"Enqueue Task"| C[(RabbitMQ Broker)]
         C --> D["Celery Async Worker"]
-        D -->|"PyMuPDF Text Extract"| E["OpenAI GPT-4o Vision Extractor"]
+        D -->|"PyMuPDF Text Extract"| E["Fireworks structured extraction"]
         E -->|"Multi-Invoice Parsing"| F[(PostgreSQL Database)]
     end
 
     subgraph Reconciliation ["2. Autonomous LangGraph Reconciliation"]
-        G["Manual or Scheduled Trigger"] -->|"POST /api/agent/run-reconciliation"| H["LangGraph AI Agent"]
-        F -->|"Fetch Pending Invoices & Ledger"| H
-        H --> I{"Match Evaluation"}
+        G["Reconciliation page"] -->|"POST /api/reconciliation/runs"| Queue["RabbitMQ and Celery"]
+        Queue --> H["LangGraph"]
+        H --> DBTool["Database agent"]
+        F -->|"Scoped invoices and free receipts"| DBTool
+        DBTool --> Identity["Decision tool with Fireworks for name variants"]
+        Identity --> Rules["Matching and balance checks"]
+        Rules --> Review["Decision tool with Fireworks for payment proposals"]
+        Review -->|"Preview"| Summary["Proposed results"]
+        Review -->|"Save"| I{"Validated settlement"}
         I -->|"Exact Match"| J["Status: paid & Link Ledger Record"]
         I -->|"Partial"| P1["Status: partial_payment"] --> F
         I -->|"Unmatched"| K["Status: exception_human_review"]
@@ -132,7 +140,7 @@ autonomous-office-of-the-cfo/
 ├── celery_app.py               # Compatibility entry point for Celery
 ├── requirements.txt            # Python dependencies (FastAPI, Celery, LangGraph, etc.)
 ├── Dockerfile                  # Container build instructions
-├── docker-compose.yml          # PostgreSQL 16 + FastAPI orchestration
+├── docker-compose.yml          # PostgreSQL, FastAPI, RabbitMQ and Celery
 ├── tests/
 │   └── test_api.py             # Pytest async test suite
 └── frontend/                   # React (Vite) + Tailwind + shadcn/ui Dashboard
@@ -235,36 +243,13 @@ ReDoc documentation: `http://localhost:8000/redoc`
 
 ### 4. AI Agent Reconciliation
 
-#### **Run Autonomous Reconciliation Engine**
-- **Endpoint**: `POST /api/agent/run-reconciliation`
-- **Response**:
-  ```json
-  {
-    "status": "completed",
-    "message": "Reconciliation completed. Processed 4 invoices: 2 paid, 2 flagged for human review.",
-    "total_processed": 4,
-    "reconciled_paid_count": 2,
-    "flagged_exception_count": 2,
-    "details": [
-      {
-        "invoice_id": 1,
-        "vendor_name": "Datadog APM",
-        "amount": 2300.50,
-        "status": "paid",
-        "notes": "AI Agent: Auto-reconciled. Exact match found with Bank Ledger #1 ($2300.50)",
-        "matched_ledger_id": 1
-      },
-      {
-        "invoice_id": 2,
-        "vendor_name": "Acme Hardware",
-        "amount": 5000.00,
-        "status": "exception_human_review",
-        "notes": "AI Agent Flagged: Partial payment detected. Received $2000.00 of expected $5000.00",
-        "matched_ledger_id": 2
-      }
-    ]
-  }
-  ```
+#### Run a preview
+
+1. Send `{"preview": true}` to `POST /api/reconciliation/runs`. The response includes a run ID.
+2. Read `GET /api/reconciliation/runs/{id}` until the status is `completed`, `cancelled` or `failed`. A completed run includes proposed invoice statuses in `result.details`, LangChain counts in `result.tool_calls` and Fireworks counts in `result.ai_requests` and `result.ai_responses`.
+3. To stop an active run, send `POST /api/reconciliation/runs/{id}/cancel` and check the returned status.
+
+Use the same company scope throughout. The [reconciliation guide](backend/reconciliation/README.md) explains matching settings and the synchronous API. The frontend defaults to preview. **API calls without a preview flag can save results.**
 
 ---
 
@@ -352,7 +337,8 @@ cp .env.example .env
 | Variable | Description | Demo / Placeholder Value |
 |:---|:---|:---|
 | `DATABASE_URL` | PostgreSQL async connection URI | `postgresql+asyncpg://postgres:postgres@localhost:5432/autocfo` |
-| `OPENAI_API_KEY` | OpenAI API key for invoice vision | `sk-proj-demo1234567890abcdefghijklmnopqrstuvwxyz` |
+| `FIREWORKS_API_KEY` | Server-side Fireworks credential | Set in the backend and worker environments |
+| `FIREWORKS_MODEL` | Fireworks model ID | `accounts/fireworks/models/minimax-m3` |
 | `CELERY_BROKER_URL` | RabbitMQ broker URL for async task queues | `amqp://guest:guest@localhost:5672//` |
 | `CELERY_RESULT_BACKEND` | Celery result storage backend | `rpc://` |
 | `CLERK_SECRET_KEY` | Clerk secret key for backend JWT verification | `sk_test_demo1234567890abcdefghijklmnopqrstuvwxyz` |
@@ -363,7 +349,8 @@ cp .env.example .env
 #### Demo Backend `.env` Template:
 ```bash
 DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/autocfo
-OPENAI_API_KEY=sk-proj-demo1234567890abcdefghijklmnopqrstuvwxyz
+FIREWORKS_API_KEY=your_fireworks_api_key_here
+FIREWORKS_MODEL=accounts/fireworks/models/minimax-m3
 CELERY_BROKER_URL=amqp://guest:guest@localhost:5672//
 CELERY_RESULT_BACKEND=rpc://
 CLERK_SECRET_KEY=sk_test_demo1234567890abcdefghijklmnopqrstuvwxyz
@@ -422,12 +409,21 @@ uvicorn backend.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
 ### 2. Background Task Worker (Celery + RabbitMQ)
+
+For a host FastAPI server and an existing PostgreSQL on port 5432, run from the project root. Set a unique `RABBITMQ_DEFAULT_PASS` in the private `.env` before the first start. Keep the existing database URL and Fireworks settings. The local setup runs only the broker and worker in Docker.
+
 ```bash
-# Ensure RabbitMQ server is active (default port 5672)
-# In a separate terminal, activate the virtual environment and start Celery:
-source venv/bin/activate
-celery -A backend.workers.celery_app:celery_app worker --loglevel=info -c 1
+mkdir -p temp
+docker compose -f docker-compose.local.yml up -d --build --wait
+docker compose -f docker-compose.local.yml ps
+celery -A backend.workers.celery_app:celery_app inspect ping
 ```
+
+The [RabbitMQ dashboard](http://127.0.0.1:15672) uses `RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS`. The broker initializes these credentials when its persistent volume is first created. Later password changes must also be applied to the existing RabbitMQ user. The API connects on localhost port 5672. The worker uses Docker DNS for RabbitMQ and maps local database hosts to `host.docker.internal`. PostgreSQL must allow connections from Docker's bridge.
+
+Both processes use the same `temp/` folder. If the host account differs from UID/GID 1000, set `LOCAL_UID` and `LOCAL_GID` in `.env` to an account with write access. Restart the host API after environment changes and rerun the Compose command when worker code or settings change. To stop just these containers, use `docker compose -f docker-compose.local.yml stop`.
+
+For an entirely containerized stack with its own PostgreSQL, use `docker compose up -d --build` instead. This requires free ports 5432 and 8000. Avoid switching stacks while uploads are queued.
 
 ### 3. Frontend Dashboard Setup (React + Vite)
 ```bash
@@ -478,7 +474,7 @@ python -m backend.scripts.seed_data
 
 Then visit the web dashboard at `http://localhost:5173` or trigger the AI reconciliation engine via the UI or cURL:
 ```bash
-curl -X POST http://localhost:8000/api/agent/run-reconciliation
+curl -X POST http://localhost:8000/api/reconciliation/runs -H 'Content-Type: application/json' -d '{"preview":true}'
 ```
 
 ---

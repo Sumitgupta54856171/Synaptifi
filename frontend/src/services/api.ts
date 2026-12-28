@@ -1,3 +1,4 @@
+import { monitorReconciliation } from './reconciliationRun'
 import type {
   BankLedger,
   LedgerSummary,
@@ -395,22 +396,12 @@ export async function approveVendorPattern(
 
 
 export async function runReconciliation(
-  options?: RunReconciliationOptions
+  options?: RunReconciliationOptions,
+  onProgress?: (phase: string) => void,
+  signal?: AbortSignal,
 ): Promise<ReconciliationResponse> {
-  const authHeaders = await getAuthHeaders()
-  const res = await fetch(`${API_BASE_URL}/api/agent/run-reconciliation`, {
-    method: 'POST',
-    headers: {
-      ...authHeaders,
-      ...(options ? { 'Content-Type': 'application/json' } : {}),
-    },
-    body: options ? JSON.stringify(options) : undefined,
-  })
-  if (!res.ok) {
-    const errorData = await res.json().catch(() => ({}))
-    throw new Error(errorData.detail || `Reconciliation failed (${res.status})`)
-  }
-  return res.json()
+  const headers = await getAuthHeaders()
+  return monitorReconciliation(`${API_BASE_URL}/api/reconciliation/runs`, headers, options, onProgress, signal)
 }
 
 export async function auditDuplicateMatches(): Promise<ReconciliationAuditReport> {

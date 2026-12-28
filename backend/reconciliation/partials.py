@@ -1,6 +1,6 @@
 """Give existing balances a claim on matching receipts before earlier phases run."""
 from .book import Match
-from .matching import best, commit_unique
+from .matching import match_named, commit_unique
 
 
 def protect_balances(book):
@@ -13,10 +13,7 @@ def protect_balances(book):
 
 def complete_balances(book):
     book.reserved.difference_update(book.protected)
-    proposals = []
-    for i in sorted(book.remaining() & book.existing):
-        proposals.extend(best(book, i, "outstanding"))
-    commit_unique(book, proposals)
+    match_named(book, "outstanding", existing=True)
     # If a payment could belong to another open invoice, keep it for review.
     add_installments(book, existing=True)
 

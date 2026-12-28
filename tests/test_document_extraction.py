@@ -133,3 +133,21 @@ def test_fireworks_invoice_and_bank(monkeypatch, tmp_path):
     client.invoke.return_value.content = '{"transactions":[]}'
     assert bank._extract_single_page_statement("2026-09-25 debit $250.00", None, "bank.pdf", 1) == []
     assert client.invoke.call_count == 3
+
+
+def test_fireworks_csv_columns(monkeypatch):
+    client = Mock()
+    monkeypatch.setattr(llm_provider, "get_fireworks_llm", lambda: client)
+    headers = ["A", "B", "C"]
+    rows = [["Example", "2026-06-01", "75.00"]]
+    client.invoke.return_value.content = (
+        '{"amount_col_idx":2,"vendor_col_idx":0,"date_col_idx":1,"data_start_row_idx":1}'
+    )
+    mapping = invoice._discover_schema_mapping_with_ai(headers, rows, 3)
+    assert (mapping.amount_col_idx, mapping.vendor_col_idx, mapping.date_col_idx) == (2, 0, 1)
+    client.invoke.return_value.content = (
+        '{"amount_col_idx":2,"desc_col_idx":0,"date_col_idx":1,"data_start_row_idx":1}'
+    )
+    columns = bank._discover_bank_csv_schema(headers, rows, 3)
+    assert (columns["amount_col_idx"], columns["desc_col_idx"], columns["date_col_idx"]) == (2, 0, 1)
+    assert client.invoke.call_count == 2

@@ -1,6 +1,6 @@
 """AI Entity Resolver for AutoCFO.
 
-Uses the active AI LLM (openai.gpt-6-luna / Vercel / Fireworks) to resolve
+Uses Fireworks AI to resolve
 vendor names, subsidiaries, parent companies, Indian legal entity names,
 and banking party descriptions dynamically WITHOUT hardcoded dictionaries.
 """

@@ -49,6 +49,7 @@ from backend.api.controllers import (
 from backend.api.controllers.billing_controller import get_subscription_history
 from backend.db.database import close_db, init_db
 from backend.api.controllers.agent_controller import router as agent_router
+from backend.api.controllers.reconciliation_jobs import router as jobs_router
 from backend.reconciliation.relationships.cache import cleanup
 from backend.services.rbac_service import seed_system_roles_and_permissions
 
@@ -133,6 +134,7 @@ app.include_router(billing_router)
 app.include_router(invoices_router)
 app.include_router(ledger_router)
 app.include_router(agent_router)
+app.include_router(jobs_router)
 app.include_router(reconciliation_router)
 app.include_router(exceptions_router)
 app.include_router(analytics_router)

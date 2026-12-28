@@ -1,4 +1,6 @@
+import { useEffect, useRef, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { CANCEL_RUN, runNotice } from '../services/reconciliationRun'
 import {
   fetchStats,
   fetchExceptions,
@@ -64,9 +66,24 @@ export function useDuplicateAudit() {
 
 export function useRunReconciliationMutation() {
   const queryClient = useQueryClient()
-  return useMutation<ReconciliationResponse, Error, RunReconciliationOptions | undefined>({
-    mutationFn: (opts) => runReconciliation(opts),
+  const controller = useRef<AbortController | null>(null)
+  const [phase, setPhase] = useState('')
+  const [cancelling, setCancelling] = useState(false)
+  useEffect(() => () => controller.current?.abort(), [])
+
+  const mutation = useMutation<ReconciliationResponse, Error, RunReconciliationOptions | undefined>({
+    // A submission may save results. Never automatically replay it after a disconnect.
+    retry: false,
+    networkMode: 'always',
+    mutationFn: (opts) => {
+      controller.current = new AbortController()
+      return runReconciliation(opts, setPhase, controller.current.signal)
+    },
     onSuccess: (result) => {
+      if (result.preview) {
+        toast.success('Preview ready', { description: 'No invoice or payment changes were saved.' })
+        return
+      }
       for (const key of ['reconciliation', 'ledger', 'invoices', 'dashboard', 'partialMatching', 'splitReconciliation']) {
         queryClient.invalidateQueries({ queryKey: [key] })
       }
@@ -75,11 +92,25 @@ export function useRunReconciliationMutation() {
       })
     },
     onError: (err) => {
-      toast.error('Reconciliation Failed', {
-        description: err.message || 'AI Reconciliation execution failed.',
-      })
+      if (err.name === 'AbortError') return
+      const notice = runNotice(err)
+      const show = notice.type === 'info' ? toast.info : toast.error
+      show(notice.message, { description: notice.subMessage })
+    },
+    onSettled: () => {
+      controller.current = null
+      setCancelling(false)
+      setPhase('')
     },
   })
+
+  function cancel() {
+    if (!phase || !controller.current || controller.current.signal.aborted) return
+    setCancelling(true)
+    controller.current.abort(CANCEL_RUN)
+  }
+
+  return { ...mutation, phase, cancelling, cancel }
 }
 
 export function useResolveDuplicatesMutation() {

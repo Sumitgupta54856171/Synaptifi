@@ -32,6 +32,13 @@ class Book:
     used: set[int] = field(default_factory=set)
     reserved: set[int] = field(default_factory=set)
     upcoming: int = 0
+    aliases: set[tuple[str, str]] = field(default_factory=set)
+    checked: set[int] = field(default_factory=set)
+    warnings: list[str] = field(default_factory=list)
+    tool_calls: dict[str, int] = field(default_factory=dict)
+    ai_calls: int = 0
+    ai_responses: int = 0
+    retried: int = 0
 
     def __post_init__(self):
         self.vendors = {i: name(inv.vendor_name) for i, inv in self.invoices.items()}
@@ -65,6 +72,9 @@ class Book:
         if not vendor:
             return set()
         pool = self.by_merchant[vendor].copy()
+        for child, alias in self.aliases:
+            if child == vendor:
+                pool.update(self.by_merchant[alias])
         pool.update(p for p in self.wires if documented_abbreviation(
             self.invoices[i], self.payments[p], self.balance[i] - self.amounts[p]))
         for child, parent in self.facts:

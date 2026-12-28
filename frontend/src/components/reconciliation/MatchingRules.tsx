@@ -1,6 +1,8 @@
 import type { MatchingSettings } from '@/types'
 
 const rules = [
+  ['preview', 'Preview only', 'Turn off to run again and save new decisions. AI results may vary.'],
+  ['retry_exceptions', 'Retry unresolved invoices', 'Recheck automated exceptions with no linked payments. Keep human decisions intact.'],
   ['allow_many_to_one', 'One payment for multiple invoices', 'Require a unique exact total and matching references or dates.'],
   ['verify_relationships', 'Verify related companies', 'Use public ownership evidence and reuse verified relationships for 96 hours.'],
   ['match_by_value', 'Exact amount matching', 'Require one payment with a matching reference or a date within three days.'],

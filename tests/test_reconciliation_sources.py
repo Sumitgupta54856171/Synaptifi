@@ -42,7 +42,7 @@ async def test_edgar_exhibit_only():
 
 
 @pytest.mark.parametrize("failure", [True, False])
-async def test_conflicts_and_unavailable_evidence(monkeypatch, failure):
+async def test_sec_is_disabled_and_wikidata_failures_propagate(monkeypatch, failure):
     monkeypatch.setenv("TESTING", "false")
     monkeypatch.setenv("SEC_USER_AGENT", "Test contact@example.org")
 
@@ -60,5 +60,9 @@ async def test_conflicts_and_unavailable_evidence(monkeypatch, failure):
     monkeypatch.setattr(wikidata, "parents", parents)
     monkeypatch.setattr(edgar, "registrants", registrants)
     monkeypatch.setattr(edgar, "subsidiaries", children)
-    result = await cache.discover({"acme"}, {"first", "second"})
-    assert result == ({("acme", "second"): "sec"} if failure else {})
+    if failure:
+        with pytest.raises(httpx.ReadTimeout):
+            await cache.discover({"acme"}, {"first", "second"})
+    else:
+        result = await cache.discover({"acme"}, {"first", "second"})
+        assert result == {("acme", "first"): "wiki"}

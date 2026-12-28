@@ -27,3 +27,17 @@ class CorporateRelationship(Base):
     source_url: Mapped[str] = mapped_column(Text)
     verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class ReconciliationRun(Base):
+    """Tenant-scoped task state, readable across API workers and restarts."""
+    __tablename__ = "reconciliation_runs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[int] = mapped_column(index=True)
+    company_id: Mapped[int | None]
+    status: Mapped[str] = mapped_column(String(24))
+    phase: Mapped[str] = mapped_column(String(100))
+    settings: Mapped[str] = mapped_column(Text)
+    result: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)

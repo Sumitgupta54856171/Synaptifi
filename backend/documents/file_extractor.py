@@ -30,6 +30,7 @@ from sqlalchemy.pool import NullPool
 
 from backend.db.database import DATABASE_URL
 from backend.documents import fireworks, local_ocr
+from backend.documents import statement_columns as columns
 from backend.db.models import Invoice, InvoiceStatus, InvoiceTax
 
 logger = logging.getLogger("autocfo.extractor")
@@ -265,7 +266,6 @@ def _extract_single_page_invoice(
     page: Optional[fitz.Page],
     filename: str,
     page_num: int,
-    openai_key: Optional[str] = None,
 ) -> Optional[ExtractedInvoice]:
     """Parse one invoice using native text or locally recognized text."""
     text = local_ocr.page_text(text, page)
@@ -287,7 +287,7 @@ class CSVSchemaMapping(BaseModel):
     date_col_idx: int = Field(default=-1)
     invoice_num_col_idx: int = Field(default=-1)
     description_col_idx: int = Field(default=-1)
-    data_start_row_idx: int = Field(default=1)
+    data_start_row_idx: int = Field(default=1, ge=0, le=1)
     # Tax columns
     subtotal_col_idx: int = Field(default=-1, description="Column index for subtotal / net amount before tax")
     tax_amount_col_idx: int = Field(default=-1, description="Column index for tax amount (GST/VAT/Tax)")
@@ -725,6 +725,8 @@ def parse_invoices_from_csv(file_path: str) -> List[ExtractedInvoice]:
 
     from backend.documents.hybrid_extractor import normalize_date_str
 
+    issued = columns.header(headers, "invoicedate", "issuedate", "dateissued", "billdate")
+    due = columns.header(headers, "duedate", "paymentduedate")
     for row_idx, row in enumerate(data_rows, start=1):
         if not any(c.strip() for c in row):
             continue
@@ -835,8 +837,9 @@ def parse_invoices_from_csv(file_path: str) -> List[ExtractedInvoice]:
             ExtractedInvoice(
                 vendor_name=vendor,
                 amount=round(abs(amt), 2),
-                due_date=clean_date,
-                invoice_date=clean_date,
+                due_date=normalize_date_str(row[due]) if 0 <= due < len(row) and row[due].strip() else clean_date,
+                invoice_date=normalize_date_str(row[issued]) if 0 <= issued < len(row) and row[issued].strip()
+                    else (clean_date if due < 0 else None),
                 page_number=row_idx,
                 invoice_number=inv_num,
                 description=desc,
@@ -1048,6 +1051,7 @@ async def _save_invoices_to_db(
                     vendor_name=vendor,
                     amount=round(float(item.amount), 2),
                     due_date=parsed_date,
+                    invoice_date=columns.iso_date(item.invoice_date),
                     status=InvoiceStatus.PENDING.value,
                     reasoning=f"Extracted via PyMuPDF + AI Vision{page_info} from '{original_file_name}'.",
                     tax_applied=bool(item.tax_applied),

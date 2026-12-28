@@ -6,13 +6,16 @@ import unicodedata
 def name(value: str) -> str:
     text = unicodedata.normalize("NFKC", value).casefold()
     text = re.sub(r"[\W_]+", " ", text).strip()
-    return re.sub(r"(?: (?:inc|corp|corporation|pvt|private|limited|ltd|llc|plc|gmbh|incorporated))+$", "", text)
+    return re.sub(r"(?: (?:inc|corp|corporation|pvt|private|limited|ltd|llc|plc|gmbh|incorporated|llp|pty))+$", "", text)
 
 
 def merchant(description: str) -> str:
     text = re.sub(r"^(?:UPI|IMPS|NEFT|RTGS)[- ]+(?:CR[- ])?[\w]+-", "", description, flags=re.I)
+    text = re.sub(r"^CHQ[ -]+DEP-\w+-CLEARED-", "", text, flags=re.I)
+    text = re.sub(r"-[\w.]+@[\w.]+.*$", "", text)
     text = re.split(r"\s*(?:\(|@|\||\b(?:invoice|inv|ref|txn|less|bank fee|fee)\b)", text, flags=re.I)[0]
     text = re.sub(r"^(?:(?:ach|dep|credit|cr|wire|transfer|part|partial|payment|pymt|from|via|deposit|received|bank)\b[\s:-]*)+", "", text, flags=re.I)
+    text = text.split("[", 1)[0]
     return name(re.sub(r"\s+(?:bank fee|wire|payment|installment|apm|deposit|pymt|tranche|\d+)\b.*$", "", text, flags=re.I))
 
 

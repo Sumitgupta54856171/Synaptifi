@@ -95,6 +95,8 @@ export interface ReconciliationDetail {
 }
 
 export interface MatchingSettings {
+  preview: boolean
+  retry_exceptions: boolean
   combination_limit: number
   allow_many_to_one: boolean
   verify_relationships: boolean
@@ -149,6 +151,14 @@ export interface ResolveDuplicateMatchesResponse {
 }
 
 export interface ReconciliationResponse {
+  preview: boolean
+  tool_calls?: { database_agent: number; decision: number }
+  ai_requests: number
+  ai_responses: number
+  ai_reviewed: number
+  ai_aliases: number
+  retried: number
+  warnings: string[]
   status: string
   message: string
   total_processed: number

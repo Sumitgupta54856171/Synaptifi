@@ -6,25 +6,30 @@ import re
 from datetime import datetime, timedelta, timezone
 
 import httpx
-from lxml.etree import ParserError
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
 from backend.db.database import AsyncSessionLocal
 from backend.db.reconciliation import CorporateRelationship as Fact
-from . import edgar, wikidata
+from . import wikidata
 
 logger = logging.getLogger(__name__)
 TTL = timedelta(hours=96)
 
 
-async def cached(db, vendors, now):
-    await db.execute(delete(Fact).where(Fact.expires_at <= now).execution_options(synchronize_session="fetch"))
+async def cached(db, vendors, now, cleanup_expired=True):
+    if cleanup_expired:
+        await db.execute(delete(Fact).where(Fact.expires_at <= now).execution_options(synchronize_session="fetch"))
     rows = await db.scalars(select(Fact).where(Fact.subsidiary.in_(vendors), Fact.expires_at > now))
     return {(row.subsidiary, row.parent): row.source_url for row in rows}
 
 
 async def remember(db, facts, now):
+    # A read-only snapshot ignores expired rows. Clear stale keys before reinserting
+    # newly verified evidence, even when the periodic API cleanup hasn't run yet.
+    await db.execute(delete(Fact).where(
+        Fact.subsidiary.in_({v for v, _ in facts}), Fact.expires_at <= now
+    ))
     for (vendor, parent), source in sorted(facts.items()):
         try:
             async with db.begin_nested():
@@ -50,8 +55,7 @@ async def discover(vendors, merchants):
     """Only send normalized public company names to Wikidata, never bank descriptions."""
     if not vendors or not merchants or os.getenv("TESTING", "").lower() in ("1", "true"):
         return {}
-    contact = os.getenv("SEC_USER_AGENT")
-    headers = {"User-Agent": contact or "SynaptiFi/1.0 (corporate relationship verification)"}
+    headers = {"User-Agent": os.getenv("WIKIDATA_USER_AGENT") or "SynaptiFi/1.0 (corporate relationship verification)"}
     facts = {}
     async with httpx.AsyncClient(timeout=3, headers=headers) as client:
         async def lookup():
@@ -62,23 +66,11 @@ async def discover(vendors, merchants):
                     parents = await wikidata.parents(client, vendor)
                     for parent in parents.keys() & merchants - {vendor}:
                         facts[vendor, parent] = parents[parent]
-                except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, ParserError):
-                    logger.warning("Wikidata evidence unavailable")
-            if not contact:
-                return
-            try:
-                companies = await edgar.registrants(client)
-                for parent in sorted(merchants & companies.keys()):
-                    children = await edgar.subsidiaries(client, companies[parent])
-                    for vendor in children.keys() & vendors - {parent}:
-                        facts.setdefault((vendor, parent), children[vendor])
-            except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, ParserError):
-                logger.warning("EDGAR evidence unavailable")
-        try:
-            await asyncio.wait_for(lookup(), timeout=12)
-        except asyncio.TimeoutError:
-            logger.warning("Corporate verification time budget reached")
-    parents = {}
-    for child, parent in facts:
-        parents.setdefault(child, set()).add(parent)
-    return {pair: source for pair, source in facts.items() if len(parents[pair[0]]) == 1}
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code in (401, 403, 429):
+                        raise
+                    logger.warning("Wikidata lookup returned HTTP %s", exc.response.status_code)
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    logger.warning("Invalid Wikidata evidence")
+        await asyncio.wait_for(lookup(), timeout=12)
+    return facts

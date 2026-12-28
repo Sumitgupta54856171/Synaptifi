@@ -26,6 +26,7 @@ import {
   DiagnosticsModal,
 } from '../components/reconciliation'
 import { useLazyLoad } from '../hooks/useLazyLoad'
+import { runNotice } from '../services/reconciliationRun'
 import type { Invoice, BannerNotification, ReconciliationResponse } from '../types'
 
 export function ReconciliationPage() {
@@ -51,6 +52,8 @@ export function ReconciliationPage() {
 
   // AI Reconciliation Controls & 5-Layer Fee Protocol State
   const [settings, setSettings] = useState({
+    preview: true,
+    retry_exceptions: true,
     combination_limit: 5,
     allow_many_to_one: false,
     verify_relationships: true,
@@ -95,6 +98,7 @@ export function ReconciliationPage() {
 
   // Run AI Reconciliation
   const handleRunReconciliation = () => {
+    if (runReconMutation.isPending) return
     setNotification(null)
     let expected_fee_pct: number | undefined = undefined
     if (feeCutMode !== 'auto') {
@@ -105,6 +109,7 @@ export function ReconciliationPage() {
     const max_fee = parseFloat(maxFeeLimit)
     if (!Number.isFinite(max_fee) || max_fee < 0) return toast.error('Enter a non-negative fee ceiling.')
 
+    setLastReconResult(null)
     runReconMutation.mutate(
       {
         special_instructions: specialInstructions.trim() || undefined,
@@ -117,17 +122,13 @@ export function ReconciliationPage() {
           setLastReconResult(result)
           setNotification({
             type: 'success',
-            message: 'AI Reconciliation engine completed successfully!',
-            subMessage: `Processed: ${result.total_processed} | Auto-paid: ${result.reconciled_paid_count} | Partial: ${result.partial_count} | Scheduled: ${result.scheduled_count} | Flagged for review: ${result.flagged_exception_count}`,
+            message: result.preview ? 'Preview ready. No payments or invoices changed.' : 'Reconciliation completed.',
+            subMessage: `Processed: ${result.total_processed} | ${result.preview ? 'Proposed paid' : 'Auto-paid'}: ${result.reconciled_paid_count} | Partial: ${result.partial_count} | Scheduled: ${result.scheduled_count} | Flagged for review: ${result.flagged_exception_count}`,
           })
           refreshAll()
         },
         onError: (err) => {
-          setNotification({
-            type: 'destructive',
-            message: 'Reconciliation Failed',
-            subMessage: err.message,
-          })
+          setNotification(runNotice(err))
         },
       }
     )
@@ -264,30 +265,36 @@ export function ReconciliationPage() {
     <div className="workspace-page space-y-6">
       {/* Top Banner & AI Trigger Bar */}
       <ReconciliationHeader
+        preview={settings.preview}
+        phase={runReconMutation.phase}
+        cancelling={runReconMutation.cancelling}
         reconciling={runReconMutation.isPending}
         loading={loadingStats || loadingExceptions}
         onRefresh={refreshAll}
         onRunReconciliation={handleRunReconciliation}
+        onCancel={runReconMutation.cancel}
       />
 
       {/* AI Reconciliation Controls & 5-Layer Fee Protocol */}
-      <ReconciliationControls
-        settings={settings}
-        onSettingsChange={setSettings}
-        showConfigPanel={showConfigPanel}
-        specialInstructions={specialInstructions}
-        feeCutMode={feeCutMode}
-        customFeePct={customFeePct}
-        maxFeeLimit={maxFeeLimit}
-        auditReport={auditReport}
-        resolvingDuplicates={resolveDuplicatesMutation.isPending}
-        onTogglePanel={() => setShowConfigPanel((prev) => !prev)}
-        onSpecialInstructionsChange={setSpecialInstructions}
-        onFeeCutModeChange={setFeeCutMode}
-        onCustomFeePctChange={setCustomFeePct}
-        onMaxFeeLimitChange={setMaxFeeLimit}
-        onResolveDuplicates={handleResolveDuplicates}
-      />
+      <fieldset disabled={runReconMutation.isPending} className="min-w-0">
+        <ReconciliationControls
+          settings={settings}
+          onSettingsChange={setSettings}
+          showConfigPanel={showConfigPanel}
+          specialInstructions={specialInstructions}
+          feeCutMode={feeCutMode}
+          customFeePct={customFeePct}
+          maxFeeLimit={maxFeeLimit}
+          auditReport={auditReport}
+          resolvingDuplicates={resolveDuplicatesMutation.isPending}
+          onTogglePanel={() => setShowConfigPanel((prev) => !prev)}
+          onSpecialInstructionsChange={setSpecialInstructions}
+          onFeeCutModeChange={setFeeCutMode}
+          onCustomFeePctChange={setCustomFeePct}
+          onMaxFeeLimitChange={setMaxFeeLimit}
+          onResolveDuplicates={handleResolveDuplicates}
+        />
+      </fieldset>
 
       {/* Notification Toast / Banner */}
       {notification && (

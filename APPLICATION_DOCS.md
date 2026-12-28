@@ -89,8 +89,8 @@ A comprehensive audit of the active codebase reveals an enterprise-grade, asynch
                      ▼                                             ▼
 ┌──────────────────────────────────────────┐  ┌──────────────────────────────────────────┐
 │      DATABASE & TRANSACTION STORAGE      │  │        EXTERNAL CLOUD PROVIDERS          │
-│ - PostgreSQL / SQLite via SQLAlchemy 2.0 │  │ - Google Gemini Vision OCR API           │
-│ - AsyncSessionLocal Connection Pooling   │  │ - Fireworks AI (MiniMax / Qwen 2.5 LLMs) │
+│ - PostgreSQL / SQLite via SQLAlchemy 2.0 │  │ - Local Tesseract OCR                    │
+│ - AsyncSessionLocal Connection Pooling   │  │ - Fireworks AI (MiniMax M3)              │
 │ - 22 Relational Database Models          │  │ - Stripe Billing & Customer Portal       │
 │ - Append-Only Compliance Audit Trail     │  │ - Razorpay Subscriptions & Webhooks      │
 │ - Cryptographic Foreign Key Locks        │  │ - Gmail SMTP Protocol for Vendor Notices │
@@ -134,7 +134,7 @@ A comprehensive audit of the active codebase reveals an enterprise-grade, asynch
 #### D. Infrastructure & Security Audit
 - **Environment Isolation:** Multi-tenancy scoped by `Organization.id` and `Company.id`.
 - **Active Entity Resolution:** Dynamic header parsing via `X-Company-ID` with fallback to default company and strict IDOR/BOLA cross-tenant validation.
-- **External Integrations:** Google Gemini Vision (OCR), Fireworks AI (MiniMax / Qwen 2.5), Stripe (Global Subscriptions), Razorpay (India Subscriptions), Gmail SMTP (Plain-Text Vendor Inquiries).
+- **External Integrations:** Tesseract OCR, Fireworks AI (MiniMax M3), Stripe (Global Subscriptions), Razorpay (India Subscriptions), Gmail SMTP (Plain-Text Vendor Inquiries).
 
 ---
 
@@ -218,7 +218,7 @@ Eliminates manual invoice data entry by transforming unstructured PDF, CSV, and 
 #### What happens in the backend?
 1. The file is uploaded to `POST /api/invoices/upload` or `POST /api/upload/bulk-invoices`.
 2. The file is saved to `./temp` with a unique UUID prefix.
-3. [`hybrid_extractor.py`](backend/documents/hybrid_extractor.py) attempts native PDF text extraction via PyPDF2/pdfplumber. If the document is scanned or an image, it routes the payload to Gemini Vision OCR or Fireworks MiniMax.
+3. [`hybrid_extractor.py`](backend/documents/hybrid_extractor.py) attempts native PDF text extraction via PyMuPDF. If the document is scanned or an image, it routes the payload to local OCR followed by Fireworks.
 4. Extracted fields are validated against Pydantic schemas in [`schemas.py`](backend/api/schemas.py).
 5. A new `Invoice` record is created with `status="pending"`. If tax lines are detected, an associated `InvoiceTax` record is created, setting `tax_applied=True`.
 6. Monthly user quota is atomically incremented in `UsageTracker`.
@@ -306,7 +306,7 @@ Provides the financial counter-ledger against which incoming vendor invoices are
 #### What happens in the backend?
 1. Upload handled by `POST /api/ledger/upload` in [`backend/api/controllers/ledger_controller.py`](backend/api/controllers/ledger_controller.py).
 2. Saved to `./temp` with UUID isolation.
-3. Parsed using Pandas or Gemini Vision (`bank_extractor.py`).
+3. Parsed using CSV parsing, PyMuPDF and Fireworks (`bank_extractor.py`).
 4. Iterates over rows and creates `BankLedger` records with `is_matched=False`, `company_id=active_company_id`.
 
 #### Possible statuses
@@ -787,7 +787,7 @@ The complete end-to-end lifecycle of a vendor invoice within SynaptiFi is govern
 [2. File Security & Validation] (MIME, Size, Path Traversal Defense)
        │
        ▼
-[3. OCR / Vision Extraction] (PyPDF2 Text or Gemini Vision / MiniMax OCR)
+[3. OCR / Vision Extraction] (PyMuPDF or Tesseract, then Fireworks)
        │
        ▼
 [4. Invoice Record Creation] (Stored in `invoices` with Status: PENDING)
@@ -832,7 +832,7 @@ The complete end-to-end lifecycle of a vendor invoice within SynaptiFi is govern
 ### Stage Details & Rules
 1. **Upload:** User or API submits invoice document to `/api/invoices/upload`.
 2. **Validation:** Checks file extensions (`.pdf`, `.png`, `.jpg`, `.jpeg`, `.csv`), validates MIME type, sanitizes filename via `os.path.basename`, and assigns a UUID storage path in `./temp`.
-3. **Extraction:** Fast text extraction via `pdfplumber` executes first. If text density is below threshold (<50 characters), routes to Gemini Vision OCR or Fireworks MiniMax for high-accuracy vision parsing.
+3. **Extraction:** Fast text extraction via PyMuPDF executes first. If text density is below threshold (<50 characters), routes to local OCR followed by Fireworks for high-accuracy vision parsing.
 4. **Creation:** Inserts row into `invoices` table. Crucially, relational identity is established exclusively via `Invoice.id` (integer autoincrement primary key).
 5. **Tax Detection:** Parses subtotal, tax amounts, and rates. If tax is present, sets `tax_applied = True`, creates `InvoiceTax` child record, and aligns `Invoice.amount = InvoiceTax.subtotal`.
 6. **Fraud Screening:** Compares extracted bank account numbers against `Vendor` registry. If mismatch or lookalike domain is detected, sets `risk_level="HIGH"`, routes to Quarantine, and blocks reconciliation.
@@ -1160,8 +1160,8 @@ SynaptiFi provides dual payment gateway webhook support:
                                       │        │
                                       ▼        ▼ [NO]
                        Route to Vision OCR Engine
-                       ├── Primary: Gemini Vision API (`models/gemini-1.5-flash`)
-                       └── Fallback: Fireworks AI MiniMax Vision
+                       ├── Local Tesseract OCR
+                       └── Fireworks AI structured extraction
                                       │
                                       ▼
                        Pydantic Validation (`schemas.py`)
@@ -1182,7 +1182,7 @@ SynaptiFi operates as an ensemble of six specialized, coordinated AI agents:
 │                                                                                        │
 │  ┌────────────────────────┐  ┌────────────────────────┐  ┌──────────────────────────┐  │
 │  │   DOCUMENT VISION OCR  │  │ LANGGRAPH RECONCILER   │  │ REACT DUPLICATE CHECKER  │  │
-│  │ Gemini Vision / MiniMax│  │ LangGraph StateGraph   │  │ Multi-Signal AI Audit    │  │
+│  │ OCR and Fireworks M3   │  │ LangGraph StateGraph   │  │ Multi-Signal AI Audit    │  │
 │  │ Zero-Template Ingestion│  │ 5-Layer Fee Protocol   │  │ Connected Component Dedup│  │
 │  └────────────────────────┘  └────────────────────────┘  └──────────────────────────┘  │
 │                                                                                        │
@@ -1354,7 +1354,6 @@ SECRET_KEY=synaptifi_jwt_production_secret_key_change_in_prod
 DATABASE_URL=postgresql+asyncpg://postgres:password@localhost:5432/synaptifi
 
 # AI & LLM Inference Providers
-GEMINI_API_KEY=AIzaSy...
 FIREWORKS_API_KEY=fw_...
 FIREWORKS_MODEL=accounts/fireworks/models/minimax-m3
 

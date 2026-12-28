@@ -199,7 +199,7 @@ async def test_ambiguous_matches_flagged_for_human_review():
 
 
 @pytest.mark.asyncio
-async def test_unique_direct_split_is_reconciled_automatically():
+async def test_unique_direct_split_is_reconciled_automatically(approve_reconciliation):
     """A verified same-vendor split no longer requires a manual approval step."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         # Create invoice for $1,200

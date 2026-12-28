@@ -35,6 +35,7 @@ from sqlalchemy.pool import NullPool
 
 from backend.db.database import DATABASE_URL
 from backend.documents import fireworks, local_ocr
+from backend.documents import statement_columns as columns
 from backend.db.models import Invoice, InvoiceStatus, InvoiceTax
 
 load_dotenv()
@@ -290,6 +291,7 @@ def fallback_regex_extractor(text: str, page_num: int, filename: str) -> Extract
 class _LLMInvoiceOutput(BaseModel):
     vendor_name: str = Field(description="Company or vendor name issuing the invoice")
     amount: float = Field(description="Total monetary amount due as a positive float (e.g. 2500.00)")
+    due_date: Optional[str] = Field(default=None, description="Printed payment due date if present")
     invoice_date: str = Field(description="Exact printed invoice date / issue date (YYYY-MM-DD). NEVER add 30 days or convert September to October! If printed as 13 Sep 2026, return 2026-09-13.")
     invoice_number: Optional[str] = Field(default=None, description="Invoice reference code or number")
     currency: Optional[str] = Field(default="USD", description="Currency symbol or code (USD, INR, EUR)")
@@ -338,7 +340,7 @@ async def process_text_page(
         page_number=page_num,
         vendor_name=parsed.vendor_name.strip() if parsed.vendor_name else "Unknown Vendor",
         amount=round(float(parsed.amount), 2),
-        due_date=clean_date,
+        due_date=normalize_date_str(parsed.due_date) if parsed.due_date else clean_date,
         invoice_date=clean_date,
         invoice_number=parsed.invoice_number,
         currency=parsed.currency or "USD",
@@ -555,6 +557,7 @@ async def save_invoices_to_db(
                     vendor_name=item.vendor_name,
                     amount=round(float(item.amount), 2),
                     due_date=parsed_date,
+                    invoice_date=columns.iso_date(item.invoice_date),
                     status=InvoiceStatus.PENDING.value,
                     reasoning=f"Extracted via Hybrid Router ({route_label}){inv_num_text} (Page {item.page_number}) from '{filename}'.",
                     tax_applied=bool(item.tax_applied),

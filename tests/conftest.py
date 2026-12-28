@@ -2,6 +2,9 @@
 
 import os
 import sys
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 # 1. Enforce test environment flags BEFORE any application module is imported
 os.environ["TESTING"] = "true"
@@ -26,4 +29,20 @@ def verify_test_database_safety():
             f"CRITICAL SAFETY VIOLATION: Test suite attempted to run against live database '{DATABASE_URL}'! "
             "Tests must ONLY execute against 'autocfo_test' to protect production/development data."
         )
-    print(f"\n🛡️ [Test Guard] Safe test database verified: {DATABASE_URL}")
+    print("\n🛡️ [Test Guard] Safe test database verified")
+
+
+@pytest.fixture
+def approve_reconciliation(monkeypatch):
+    """Exercise the real graph offline, approving proposed payments but no extra aliases."""
+    from backend.reconciliation import ai_review
+
+    async def reply(messages, **kwargs):
+        entries = json.loads(messages[1][1])
+        decisions = [[entry["index"], "approve" if "payments" in entry else "weak_evidence"]
+                     for entry in entries]
+        return SimpleNamespace(content=json.dumps({"decisions": decisions}))
+
+    client = SimpleNamespace(ainvoke=AsyncMock(side_effect=reply))
+    monkeypatch.setattr(ai_review.llm_provider, "get_fireworks_llm", lambda **kwargs: client)
+    return client

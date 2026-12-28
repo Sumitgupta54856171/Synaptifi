@@ -13,7 +13,7 @@ export function ReconciliationOutcomeCard({
   lastReconResult,
   onDismiss,
 }: ReconciliationOutcomeCardProps) {
-  if (!lastReconResult || !lastReconResult.details || lastReconResult.details.length === 0) {
+  if (!lastReconResult) {
     return null
   }
 
@@ -27,7 +27,7 @@ export function ReconciliationOutcomeCard({
           <div className="flex flex-wrap items-center gap-2">
             <Bot className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
             <CardTitle className="text-xs font-bold uppercase tracking-wider text-foreground">
-              Latest AI Reconciliation Outcome Details
+              {lastReconResult.preview ? 'Proposed matches' : 'Saved reconciliation results'}
             </CardTitle>
           </div>
           <Button
@@ -41,6 +41,22 @@ export function ReconciliationOutcomeCard({
         </div>
       </CardHeader>
       <CardContent className="pt-0">
+        <div className="mb-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+          {lastReconResult.tool_calls && (
+            <>
+              <span>Database agent calls {lastReconResult.tool_calls.database_agent}</span>
+              <span>Decision tool calls {lastReconResult.tool_calls.decision}</span>
+            </>
+          )}
+          <span>Fireworks responses {lastReconResult.ai_responses} / {lastReconResult.ai_requests}</span>
+          <span>{lastReconResult.ai_reviewed} invoices reviewed by AI</span>
+          <span>{lastReconResult.ai_aliases} name variants</span>
+          <span>{lastReconResult.retried} exceptions retried</span>
+        </div>
+        {lastReconResult.warnings?.map(warning => (
+          <p key={warning} className="mb-2 text-xs text-amber-700 dark:text-amber-300">{warning}</p>
+        ))}
+        {!lastReconResult.details.length && <p>No eligible invoices for these settings.</p>}
         <div className="space-y-1.5">
           {lastReconResult.details.map((item) => (
             <div
@@ -65,7 +81,7 @@ export function ReconciliationOutcomeCard({
                       : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
                   }
                 >
-                  {item.status === 'paid' ? 'Auto-Paid' : item.status === 'partial_payment' ? 'Partial' : 'Flagged Exception'}
+                  {item.status === 'paid' ? (lastReconResult.preview ? 'Proposed paid' : 'Auto-Paid') : item.status === 'partial_payment' ? 'Partial' : 'Flagged Exception'}
                 </Badge>
               </div>
             </div>

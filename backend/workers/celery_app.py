@@ -1,25 +1,18 @@
-"""Celery Distributed Task Queue Application for AutoCFO.
-
-Configured with RabbitMQ as the message broker (`amqp://guest:guest@localhost:5672//`)
-and RPC result backend for asynchronous invoice vision extraction.
-"""
+"""Celery application for asynchronous document extraction via RabbitMQ."""
 
 import logging
 import os
 
 from celery import Celery
+from backend.workers.config import broker_url, upload_path
 from backend.documents.file_extractor import extract_and_persist_invoice
 from backend.documents.bank_extractor import extract_and_persist_bank_statement
 
 logger = logging.getLogger("autocfo.celery")
 
 # Broker and backend configuration
-RABBITMQ_BROKER_URL = os.getenv(
-    "CELERY_BROKER_URL", "amqp://guest:guest@localhost:5672//"
-)
-CELERY_RESULT_BACKEND = os.getenv(
-    "CELERY_RESULT_BACKEND", "rpc://"
-)
+RABBITMQ_BROKER_URL = broker_url()
+CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND") or "rpc://"
 
 celery_app = Celery(
     "autocfo_tasks",
@@ -35,6 +28,7 @@ celery_app.conf.update(
     timezone="UTC",
     enable_utc=True,
     task_track_started=True,
+    worker_prefetch_multiplier=1,
     task_time_limit=300,        # 5 minutes max
     broker_connection_retry_on_startup=True,
 )
@@ -55,8 +49,8 @@ def extract_invoice_task(self, file_path: str, user_id: int = 1, company_id: int
     self.update_state(state="PROGRESS", meta={"status": "Extracting text and vision with AI..."})
 
     try:
-        result = extract_and_persist_invoice(file_path, user_id=user_id, company_id=company_id)
-        logger.info("Celery Task [%s] completed successfully: %s", self.request.id, result)
+        result = extract_and_persist_invoice(upload_path(file_path), user_id=user_id, company_id=company_id)
+        logger.info("Celery Task [%s] completed successfully", self.request.id)
         return result
     except Exception as exc:
         logger.error("Celery Task [%s] failed with exception: %s", self.request.id, exc, exc_info=True)
@@ -79,10 +73,15 @@ def extract_bank_statement_task(self, file_path: str, user_id: int = 1, company_
     self.update_state(state="PROGRESS", meta={"status": "Extracting bank transactions with AI..."})
 
     try:
-        result = extract_and_persist_bank_statement(file_path, user_id=user_id, company_id=company_id)
-        logger.info("Celery Bank Task [%s] completed successfully: %s", self.request.id, result)
+        result = extract_and_persist_bank_statement(upload_path(file_path), user_id=user_id, company_id=company_id)
+        logger.info("Celery Bank Task [%s] completed successfully", self.request.id)
         return result
     except Exception as exc:
         logger.error("Celery Bank Task [%s] failed with exception: %s", self.request.id, exc, exc_info=True)
         raise exc
 
+
+
+from backend.workers.reconciliation import register
+
+reconcile_invoices = register(celery_app)

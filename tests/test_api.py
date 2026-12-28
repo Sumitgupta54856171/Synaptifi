@@ -8,7 +8,7 @@ from backend.db.database import engine, init_db
 
 
 @pytest.fixture(autouse=True)
-async def setup_database():
+async def setup_database(approve_reconciliation):
     """Reset database tables before each test."""
     await init_db()
     async with engine.begin() as conn:

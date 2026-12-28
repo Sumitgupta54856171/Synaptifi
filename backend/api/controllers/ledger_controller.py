@@ -353,7 +353,7 @@ async def upload_bank_statement(
 
     if celery_ready:
         try:
-            extract_bank_statement_task.apply_async(args=[file_path, uid, cid], task_id=task_id)
+            extract_bank_statement_task.apply_async(args=[safe_name, uid, cid], task_id=task_id)
             IN_MEMORY_TASKS[task_id]["dispatched_to_celery"] = True
             logger.info("Enqueued Celery bank statement task [%s] for file: %s (user_id=%s)", task_id, file.filename, uid)
         except Exception as exc:

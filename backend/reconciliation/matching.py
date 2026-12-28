@@ -5,7 +5,8 @@ from math import comb
 
 from .book import Book, Match
 from .identity import dated, explicit_conflict
-from .policy import allows_fee
+from .policy import allows_fee, fee_limit
+from .groups import candidate_groups, SearchLimit
 
 MAX_SEARCH = 20_000
 
@@ -30,44 +31,50 @@ def commit_unique(book, proposals):
             book.record(match)
 
 
-def best(book: Book, i, phase):
-    limit = book.options.combination_limit
-    pool = {p for p in book.candidates(i) if book.amounts[p] <= book.balance[i]
-            and len(book.refs[p]) <= 1}
+def best(book: Book, i, phase, stage):
+    target = book.balance[i]
+    pool = {p for p in book.candidates(i) if book.amounts[p] <= target and len(book.refs[p]) <= 1}
     if not pool:
         return []
-    exact = pool & book.by_amount[book.balance[i]]
-    if exact:
+    if stage == "single":
+        exact = pool & book.by_amount[target]
         preferred = {p for p in exact if i in book.refs[p]}
         return [Match((i,), (p,), phase) for p in preferred or exact]
-    if too_large(pool, limit):
-        book.hold([i], pool, "Too many candidate combinations for safe automatic matching")
+    tolerance = fee_limit(book, i) if stage == "fee" else 0
+    limit = book.options.combination_limit
+    if (stage == "fee" and not tolerance) or (stage == "split" and limit < 2):
         return []
     winners = []
     score = None
-    for group in subsets(pool, limit):
-        difference = book.balance[i] - sum(book.amounts[p] for p in group)
-        if difference < 0:
-            continue
-        # Exact splits before fee-adjusted singles, then fee-adjusted splits.
-        rank = (difference != 0, len(group) > 1, difference, -sum(i in book.refs[p] for p in group))
-        if score is not None and rank > score:
-            continue
-        if difference and not allows_fee(book, i, group, difference):
-            continue
-        if rank != score:
-            score, winners = rank, []
-        winners.append(Match((i,), group, phase, difference))
+    try:
+        for group, difference in candidate_groups(pool, book.amounts, target, limit, tolerance):
+            if stage == "split" and len(group) < 2:
+                continue
+            if stage == "fee" and (not difference or not allows_fee(book, i, group, difference)):
+                continue
+            # Financial closeness alone cannot disambiguate two eligible sets.
+            rank = (-sum(i in book.refs[p] for p in group), len(group) > 1)
+            if score is not None and rank > score:
+                continue
+            if score != rank:
+                score, winners = rank, []
+            winners.append(Match((i,), group, phase, difference))
+    except SearchLimit:
+        book.hold([i], pool, "Too many candidate combinations for safe automatic matching")
+        return []
     return winners
 
 
-def match_named(book, phase):
-    proposals = []
-    for i in sorted(book.remaining() - book.existing):
-        proposals.extend(best(book, i, phase))
-    commit_unique(book, proposals)
-    if book.options.allow_many_to_one:
-        match_combined_invoices(book, phase)
+def match_named(book, phase, existing=False):
+    # Settle all exact proposals before a fee candidate can claim their receipts.
+    for stage in ("single", "split", "fee"):
+        proposals = []
+        for i in sorted(book.remaining()):
+            if (i in book.existing) == existing:
+                proposals.extend(best(book, i, phase, stage))
+        commit_unique(book, proposals)
+        if stage == "split" and not existing and book.options.allow_many_to_one:
+            match_combined_invoices(book, phase)
 
 
 def match_combined_invoices(book, phase):
